@@ -9,8 +9,9 @@
 //     /api/facets and /api/stats so the UI can browse the audit log.
 //  3. Bundle host — serves /main.js and /icon.png for the frontend.
 //
-// The daemon logs in to the OpenEverest API as EVEREST_SERVICE_USER with
-// POST /v1/auth/token.
+// The daemon exchanges a projected ServiceAccount token for an OpenEverest
+// workload token. Legacy hosts can still use EVEREST_SERVICE_USER and
+// EVEREST_SERVICE_PASSWORD.
 package main
 
 import (

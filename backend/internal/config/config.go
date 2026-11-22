@@ -19,9 +19,12 @@ type Config struct {
 	// http://everest.everest-system.svc.cluster.local:8080).
 	EverestAPIURL string
 
-	// ServiceUser and ServicePassword are the credentials of the OpenEverest
-	// user the daemon logs in as. The host doesn't issue plugin service tokens
-	// yet (spec 003 §10.4).
+	// ServiceTokenPath is where the chart projects the pod-bound ServiceAccount
+	// token used to obtain a plugin workload token (spec 003 §10.4).
+	ServiceTokenPath string
+
+	// ServiceUser and ServicePassword are the credentials of an OpenEverest
+	// user the daemon logs in as on hosts without workload token exchange.
 	ServiceUser     string
 	ServicePassword string
 
@@ -86,6 +89,7 @@ func FromEnv() (Config, error) {
 	cfg := Config{
 		Port:             getenv("PORT", "8080"),
 		EverestAPIURL:    discoverEverestAPI(),
+		ServiceTokenPath: getenv("EVEREST_TOKEN_PATH", "/var/run/secrets/everest/token"),
 		ServiceUser:      os.Getenv("EVEREST_SERVICE_USER"),
 		ServicePassword:  os.Getenv("EVEREST_SERVICE_PASSWORD"),
 		DBDriver:         getenv("AUDIT_DB_DRIVER", "sqlite"),

@@ -78,6 +78,26 @@ helm install audit charts/audit \
 
 The Plugin CR is created automatically; the OpenEverest controller will register the route and sidebar item at `/audit`.
 
+### Authentication
+
+The chart gives the daemon a Kubernetes ServiceAccount and projects a
+short-lived, pod-bound token for the OpenEverest workload-token audience. The
+Plugin CR declares the ServiceAccount and the permissions the daemon needs.
+The daemon exchanges the projected token for an OpenEverest workload JWT and
+repeats that exchange before the JWT expires or the projected token rotates.
+
+The projected token audience must match the OpenEverest server's
+`WORKLOAD_TOKEN_AUDIENCE`. It defaults to
+`openeverest-workload:<release-namespace>`; set
+`auth.workloadTokenAudience` when the server uses another value. Recording
+login and logout events also requires the exact policy grant
+`p, plugin:main/plugin-audit, platform-events, read, *`.
+
+Hosts without workload token exchange can use a legacy OpenEverest user. Create
+a Secret with `username` and `password` keys and set
+`auth.credentialsSecretName`; see [`values.yaml`](charts/audit/values.yaml) for
+the required policy.
+
 ### Store events in PostgreSQL
 
 By default events are stored in SQLite on a PVC. To keep them in an existing PostgreSQL database instead, put its connection URI in a Secret and point the chart at it:
@@ -129,6 +149,8 @@ Key Helm values (see [`charts/audit/values.yaml`](charts/audit/values.yaml) for 
 | `retention.batchSize` | `1000` | Rows deleted per batch |
 | `retention.maxDeletesPerRun` | `100000` | Safety bound for one cleanup run |
 | `everestAPIURL` | `""` | Override Everest API URL; auto-discovered when empty |
+| `auth.workloadTokenAudience` | release namespace | OpenEverest workload-token audience; override when the server uses a custom audience |
+| `auth.credentialsSecretName` | `""` | Secret with `username` and `password`, used only on hosts without workload token exchange |
 | `resources` | small | CPU/memory requests & limits |
 
 Environment variables (also configurable directly on the Deployment):
@@ -142,12 +164,13 @@ Environment variables (also configurable directly on the Deployment):
 | `AUDIT_EVENT_TYPES` | (chart-driven) | CSV of event types |
 | `AUDIT_NAMESPACES` | (chart-driven) | CSV of namespaces |
 | `EVEREST_API_URL` | auto | Override Everest API URL |
-| `EVEREST_TOKEN_PATH` | `/var/run/secrets/everest/token` | Mounted plugin service token |
+| `EVEREST_TOKEN_PATH` | `/var/run/secrets/everest/token` | Projected pod-bound ServiceAccount token |
 | `AUDIT_RETENTION_ENABLED` | `false` | Enable destructive age-based retention |
 | `AUDIT_RETENTION_MAX_AGE` | `2160h` | Retention cutoff age |
 | `AUDIT_RETENTION_INTERVAL` | `24h` | Retention run interval |
 | `AUDIT_RETENTION_BATCH_SIZE` | `1000` | Rows deleted per batch |
 | `AUDIT_RETENTION_MAX_DELETES_PER_RUN` | `100000` | Maximum rows deleted per run |
+| `EVEREST_SERVICE_USER`, `EVEREST_SERVICE_PASSWORD` | — | Fallback login on hosts without workload token exchange |
 
 The chart creates a ServiceAccount that may read Secrets in the release
 namespace, persist the runtime storage ConfigMap and generated PostgreSQL
