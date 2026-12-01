@@ -78,6 +78,8 @@ helm install audit charts/audit \
 
 The Plugin CR is created automatically; the OpenEverest controller will register the route and sidebar item at `/audit`.
 
+The Plugin is always named `plugin-audit`, whatever the release name, so only one release can be installed per cluster. Upgrading from a chart that named it after the release (e.g. `audit`) deletes the old Plugin and creates `plugin-audit`; the stored events are kept on the PVC.
+
 ---
 
 ## Configuration
