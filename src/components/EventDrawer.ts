@@ -34,6 +34,10 @@ export function EventDrawer(props: {
   const actor = event.actorID
     ? `${event.actorID}${event.actorType ? ` (${event.actorType})` : ''}`
     : undefined;
+  const queryFingerprint = /(?:^|\s)fingerprint=([0-9a-f]{16})(?:\s|$)/.exec(event.message ?? '')?.[1];
+  const queryDuration = /(?:^|\s)durationMs=(\d+)(?:\s|$)/.exec(event.message ?? '')?.[1];
+  const queryRows = /(?:^|\s)rows=(\d+)(?:\s|$)/.exec(event.message ?? '')?.[1];
+  const queryError = /(?:^|\s)errorCode=([A-Za-z0-9_-]+)(?:\s|$)/.exec(event.message ?? '')?.[1];
 
   return h(
     DrawerShell,
@@ -81,6 +85,10 @@ export function EventDrawer(props: {
       detail('Engine', event.provider),
       detail('Phase', phase),
       detail('Actor', actor),
+      detail('Query fingerprint', queryFingerprint),
+      detail('Query duration', queryDuration ? `${queryDuration} ms` : undefined),
+      detail('Rows returned', queryRows),
+      detail('Query error', queryError),
       detail('Source IP', typeof env.sourceIP === 'string' ? env.sourceIP : undefined),
       detail('Cluster', event.cluster),
       detail('Event', event.name),
