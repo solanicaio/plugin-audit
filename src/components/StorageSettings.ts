@@ -97,7 +97,7 @@ export const StorageSettingsPanel = (): any => {
       h(
         Typography,
         { variant: 'body2', color: 'text.secondary', sx: { mb: 3 } },
-        'Choose where audit events are stored. Switching storage does not migrate existing events; the new database starts with an empty audit log.'
+        'Choose where audit events are stored. Switching does not copy rows between stores. Events still retained by OpenEverest are replayed into the selected store, so familiar historical events can appear again.'
       ),
       loading
         ? h(CircularProgress, { size: 24 })

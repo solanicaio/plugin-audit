@@ -104,8 +104,9 @@ namespace with an `uri` key, or a running PostgreSQL Instance managed by
 OpenEverest. The connection is checked before the plugin Deployment rolls over.
 
 Only users allowed to update the audit credentials Secret can change storage.
-Switching storage starts with an empty audit database; events are not copied
-between SQLite and PostgreSQL.
+Switching storage does not copy audit rows between SQLite and PostgreSQL. The
+consumer replays events that are still retained by OpenEverest into the selected
+store, so events may appear again without being read from the previous store.
 
 ---
 
