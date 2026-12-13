@@ -31,6 +31,16 @@ type Config struct {
 	// DBURI is the connection URI of the PostgreSQL database.
 	DBURI string
 
+	// RuntimeNamespace and RuntimeDeployment identify the plugin workload when
+	// storage settings are changed from the UI.
+	RuntimeNamespace  string
+	RuntimeDeployment string
+	// RuntimeContainer is the container in RuntimeDeployment whose environment
+	// is updated.
+	RuntimeContainer string
+	// RuntimeSecret is the Secret created for a URI or instance connection.
+	RuntimeSecret string
+
 	// Cluster is the OpenEverest cluster whose lifecycle events are recorded.
 	Cluster string
 
@@ -43,17 +53,23 @@ type Config struct {
 
 func FromEnv() Config {
 	return Config{
-		Port:            getenv("PORT", "8080"),
-		EverestAPIURL:   discoverEverestAPI(),
-		ServiceUser:     os.Getenv("EVEREST_SERVICE_USER"),
-		ServicePassword: os.Getenv("EVEREST_SERVICE_PASSWORD"),
-		DBDriver:        getenv("AUDIT_DB_DRIVER", "sqlite"),
-		DBPath:          getenv("AUDIT_DB_PATH", "/data/audit.db"),
-		DBURI:           os.Getenv("AUDIT_DB_URI"),
-		Cluster:         getenv("AUDIT_CLUSTER", "main"),
-		Namespaces:      os.Getenv("AUDIT_NAMESPACES"),
-		Kinds:           os.Getenv("AUDIT_KINDS"),
-		Reasons:         os.Getenv("AUDIT_REASONS"),
+		Port:             getenv("PORT", "8080"),
+		EverestAPIURL:    discoverEverestAPI(),
+		ServiceUser:      os.Getenv("EVEREST_SERVICE_USER"),
+		ServicePassword:  os.Getenv("EVEREST_SERVICE_PASSWORD"),
+		DBDriver:         getenv("AUDIT_DB_DRIVER", "sqlite"),
+		DBPath:           getenv("AUDIT_DB_PATH", "/data/audit.db"),
+		DBURI:            os.Getenv("AUDIT_DB_URI"),
+		RuntimeNamespace: os.Getenv("AUDIT_RUNTIME_NAMESPACE"),
+		RuntimeDeployment: os.Getenv(
+			"AUDIT_RUNTIME_DEPLOYMENT",
+		),
+		RuntimeContainer: getenv("AUDIT_RUNTIME_CONTAINER", "audit"),
+		RuntimeSecret:    getenv("AUDIT_RUNTIME_SECRET", "audit-postgres"),
+		Cluster:          getenv("AUDIT_CLUSTER", "main"),
+		Namespaces:       os.Getenv("AUDIT_NAMESPACES"),
+		Kinds:            os.Getenv("AUDIT_KINDS"),
+		Reasons:          os.Getenv("AUDIT_REASONS"),
 	}
 }
 

@@ -53,6 +53,9 @@ plugin:
       path: /audit
       label: Audit Log
       icon: "/icon.png"
+    - type: settingsPanel
+      path: audit-log
+      label: Audit Log
 
   # OpenEverest cluster whose lifecycle events are recorded.
   cluster: main

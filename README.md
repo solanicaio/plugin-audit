@@ -96,6 +96,17 @@ The tables are created on startup, so the database user needs to be able to crea
 
 The Plugin is always named `plugin-audit`, whatever the release name, so only one release can be installed per cluster. Upgrading from a chart that named it after the release (e.g. `audit`) deletes the old Plugin and creates `plugin-audit`; the stored events are kept on the PVC.
 
+### Configure storage from OpenEverest
+
+Open **Settings → Audit Log** to switch between SQLite and PostgreSQL. PostgreSQL
+credentials can come from a connection URI, an existing Secret in the plugin
+namespace with an `uri` key, or a running PostgreSQL Instance managed by
+OpenEverest. The connection is checked before the plugin Deployment rolls over.
+
+Only users allowed to update the audit credentials Secret can change storage.
+Switching storage starts with an empty audit database; events are not copied
+between SQLite and PostgreSQL.
+
 ---
 
 ## Configuration
@@ -126,6 +137,10 @@ Environment variables (also configurable directly on the Deployment):
 | `AUDIT_NAMESPACES` | (chart-driven) | CSV of namespaces |
 | `EVEREST_API_URL` | auto | Override Everest API URL |
 | `EVEREST_TOKEN_PATH` | `/var/run/secrets/everest/token` | Mounted plugin service token |
+
+The chart creates a ServiceAccount that may read/write Secrets and patch only
+the audit Deployment in the release namespace. Runtime storage changes are
+authorized again through the delegated OpenEverest token on every request.
 
 ---
 

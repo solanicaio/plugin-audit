@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -8,6 +9,17 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
+
+// ValidatePostgres verifies that a connection URI is usable without changing
+// the target database.
+func ValidatePostgres(ctx context.Context, uri string) error {
+	db, err := sql.Open("pgx", uri)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return db.PingContext(ctx)
+}
 
 // PostgreSQL stores times as TIMESTAMPTZ, truncated to milliseconds like
 // SQLite, so that page tokens match stored times exactly.

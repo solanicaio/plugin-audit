@@ -35,6 +35,7 @@ import { FilterChips } from './components/FilterChips';
 import { ExportButton } from './components/ExportButton';
 import { EventRow } from './components/EventRow';
 import { EventDrawer } from './components/EventDrawer';
+import { StorageSettingsPanel } from './components/StorageSettings';
 import { emptyFacets, emptyFilter } from './types';
 import type { AuditEvent, Facets, FilterState, Histogram, Severity, Stats } from './types';
 
@@ -237,6 +238,13 @@ const register: PluginRegisterFn = (api: PluginApi) => {
     type: 'route',
     label: 'Audit Log',
     component: AuditPage,
+  });
+
+  api.registerExtension({
+    type: 'settingsPanel',
+    label: 'Audit Log',
+    path: 'audit-log',
+    component: StorageSettingsPanel,
   });
 };
 

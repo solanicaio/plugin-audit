@@ -26,6 +26,7 @@ import (
 	"github.com/openeverest/plugin-audit/backend/internal/api"
 	"github.com/openeverest/plugin-audit/backend/internal/config"
 	"github.com/openeverest/plugin-audit/backend/internal/consumer"
+	"github.com/openeverest/plugin-audit/backend/internal/settings"
 	"github.com/openeverest/plugin-audit/backend/internal/store"
 )
 
@@ -57,7 +58,11 @@ func main() {
 	go cons.Run(ctx)
 
 	mux := http.NewServeMux()
-	api.Register(mux, st, distFS, iconData)
+	runtimeSettings, settingsErr := settings.NewInCluster(cfg)
+	if settingsErr != nil {
+		log.Printf("runtime storage settings unavailable: %v", settingsErr)
+	}
+	api.Register(mux, st, distFS, iconData, settings.NewHandler(runtimeSettings, settingsErr))
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
