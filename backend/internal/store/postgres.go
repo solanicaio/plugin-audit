@@ -34,7 +34,12 @@ var postgresDialect = dialect{
 		`VACUUM (ANALYZE) events`,
 	},
 	size: `SELECT pg_total_relation_size('events')`,
-	rows: `SELECT GREATEST(COALESCE(reltuples::BIGINT, 0), 0) FROM pg_class WHERE oid = 'events'::regclass`,
+	rows: `SELECT CASE
+	  WHEN reltuples < 0 THEN (SELECT COUNT(*) FROM events)
+	  ELSE reltuples::BIGINT
+	END
+	FROM pg_class
+	WHERE oid = 'events'::regclass`,
 }
 
 const postgresOpenTimeout = 15 * time.Second
