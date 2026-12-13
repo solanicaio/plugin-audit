@@ -54,8 +54,8 @@ func newTestService(t *testing.T, cluster clusterClient) (*Service, *httptest.Se
 	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/v1/whoami":
-			_, _ = w.Write([]byte(`{"effectiveRules":null}`))
+		case "/v1/permissions":
+			_, _ = w.Write([]byte(`{"enabled":false}`))
 		case "/v1/self-access-reviews":
 			_, _ = w.Write([]byte(`{"items":[{"id":"configure","decision":"allowed"}]}`))
 		case "/v1/clusters/main/namespaces":

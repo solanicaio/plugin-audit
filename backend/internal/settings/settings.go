@@ -82,7 +82,7 @@ func NewInCluster(
 }
 
 func (s *Service) Get(ctx context.Context, delegatedToken string) (*State, error) {
-	token, err := s.authorizedToken(ctx, delegatedToken)
+	token, legacy, err := s.authorizedToken(ctx, delegatedToken)
 	if err != nil {
 		return nil, err
 	}
@@ -120,27 +120,34 @@ func (s *Service) Get(ctx context.Context, delegatedToken string) (*State, error
 			state.Instance = &InstanceOption{Namespace: namespace, Name: name}
 		}
 	}
-	state.CanConfigure, err = s.reviewOperation(ctx, token, accessItem{
-		ID:        "configure",
-		Operation: "patchSecret",
-		Params: map[string]string{
-			"cluster": s.cfg.Cluster, "namespace": s.cfg.RuntimeNamespace,
-			"name": s.cfg.RuntimeSecret,
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-	if state.CanConfigure {
-		canListSecrets, reviewErr := s.reviewOperation(ctx, token, accessItem{
-			ID:        "list-secrets",
-			Operation: "listSecrets",
+	if legacy {
+		state.CanConfigure = true
+	} else {
+		state.CanConfigure, err = s.reviewOperation(ctx, token, accessItem{
+			ID:        "configure",
+			Operation: "patchSecret",
 			Params: map[string]string{
 				"cluster": s.cfg.Cluster, "namespace": s.cfg.RuntimeNamespace,
+				"name": s.cfg.RuntimeSecret,
 			},
 		})
-		if reviewErr != nil {
-			return nil, reviewErr
+		if err != nil {
+			return nil, err
+		}
+	}
+	if state.CanConfigure {
+		canListSecrets := legacy
+		if !legacy {
+			canListSecrets, err = s.reviewOperation(ctx, token, accessItem{
+				ID:        "list-secrets",
+				Operation: "listSecrets",
+				Params: map[string]string{
+					"cluster": s.cfg.Cluster, "namespace": s.cfg.RuntimeNamespace,
+				},
+			})
+			if err != nil {
+				return nil, err
+			}
 		}
 		if canListSecrets {
 			secrets, listErr := s.cluster.listSecrets(ctx, s.cfg.RuntimeNamespace)
@@ -163,20 +170,23 @@ func (s *Service) Get(ctx context.Context, delegatedToken string) (*State, error
 }
 
 func (s *Service) Save(ctx context.Context, delegatedToken string, req SaveRequest) error {
-	token, err := s.authorizedToken(ctx, delegatedToken)
+	token, legacy, err := s.authorizedToken(ctx, delegatedToken)
 	if err != nil {
 		return err
 	}
-	canConfigure, err := s.reviewOperation(ctx, token, accessItem{
-		ID:        "configure",
-		Operation: "patchSecret",
-		Params: map[string]string{
-			"cluster": s.cfg.Cluster, "namespace": s.cfg.RuntimeNamespace,
-			"name": s.cfg.RuntimeSecret,
-		},
-	})
-	if err != nil {
-		return err
+	canConfigure := legacy
+	if !legacy {
+		canConfigure, err = s.reviewOperation(ctx, token, accessItem{
+			ID:        "configure",
+			Operation: "patchSecret",
+			Params: map[string]string{
+				"cluster": s.cfg.Cluster, "namespace": s.cfg.RuntimeNamespace,
+				"name": s.cfg.RuntimeSecret,
+			},
+		})
+		if err != nil {
+			return err
+		}
 	}
 	if !canConfigure {
 		return errForbidden
@@ -195,7 +205,7 @@ func (s *Service) Save(ctx context.Context, delegatedToken string, req SaveReque
 		patch.Spec = deploymentSpec(s.cfg.RuntimeContainer, "sqlite", "", "")
 		patch.Metadata.Annotations[sourceAnnotation] = ""
 	case "postgres":
-		secretName, instance, err := s.resolvePostgres(ctx, token, req)
+		secretName, instance, err := s.resolvePostgres(ctx, token, legacy, req)
 		if err != nil {
 			return err
 		}
@@ -220,33 +230,37 @@ func (s *Service) Save(ctx context.Context, delegatedToken string, req SaveReque
 
 // authorizedToken uses the delegated caller token when the host provides one.
 // Older OpenEverest releases did not forward it; on those releases the service
-// token is accepted only while /whoami confirms RBAC is disabled.
-func (s *Service) authorizedToken(ctx context.Context, delegatedToken string) (string, error) {
+// token is accepted only while /permissions confirms RBAC is disabled.
+func (s *Service) authorizedToken(
+	ctx context.Context,
+	delegatedToken string,
+) (token string, legacy bool, err error) {
 	if delegatedToken != "" {
-		return delegatedToken, nil
+		return delegatedToken, false, nil
 	}
 	if s.serviceToken == nil {
-		return "", errUnauthorized
+		return "", false, errUnauthorized
 	}
-	token, err := s.serviceToken(ctx)
+	token, err = s.serviceToken(ctx)
 	if err != nil {
-		return "", fmt.Errorf("%w: get OpenEverest service token: %v", errUnauthorized, err)
+		return "", false, fmt.Errorf("%w: get OpenEverest service token: %v", errUnauthorized, err)
 	}
-	var who struct {
-		EffectiveRules *int `json:"effectiveRules"`
+	var permissions struct {
+		Enabled bool `json:"enabled"`
 	}
-	if err := s.hostJSON(ctx, token, http.MethodGet, "/v1/whoami", nil, &who); err != nil {
-		return "", err
+	if err := s.hostJSON(ctx, token, http.MethodGet, "/v1/permissions", nil, &permissions); err != nil {
+		return "", false, err
 	}
-	if who.EffectiveRules != nil {
-		return "", errUnauthorized
+	if permissions.Enabled {
+		return "", false, errUnauthorized
 	}
-	return token, nil
+	return token, true, nil
 }
 
 func (s *Service) resolvePostgres(
 	ctx context.Context,
 	delegatedToken string,
+	legacy bool,
 	req SaveRequest,
 ) (secretName, instance string, err error) {
 	switch req.Source {
@@ -266,17 +280,19 @@ func (s *Service) resolvePostgres(
 		if secretName == "" {
 			return "", "", fmt.Errorf("%w: secretName is required", errBadRequest)
 		}
-		allowed, err := s.reviewOperation(ctx, delegatedToken, accessItem{
-			ID: "secret", Operation: "useSecret",
-			Params: map[string]string{
-				"cluster": s.cfg.Cluster, "namespace": s.cfg.RuntimeNamespace, "name": secretName,
-			},
-		})
-		if err != nil {
-			return "", "", err
-		}
-		if !allowed {
-			return "", "", errForbidden
+		if !legacy {
+			allowed, err := s.reviewOperation(ctx, delegatedToken, accessItem{
+				ID: "secret", Operation: "useSecret",
+				Params: map[string]string{
+					"cluster": s.cfg.Cluster, "namespace": s.cfg.RuntimeNamespace, "name": secretName,
+				},
+			})
+			if err != nil {
+				return "", "", err
+			}
+			if !allowed {
+				return "", "", errForbidden
+			}
 		}
 		stored, err := s.cluster.getSecret(ctx, s.cfg.RuntimeNamespace, secretName)
 		if err != nil {
