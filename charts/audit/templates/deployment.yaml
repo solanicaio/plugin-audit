@@ -1,8 +1,22 @@
 {{- $driver := .Values.storage.driver }}
+{{- $postgresSecret := .Values.storage.postgres.uriSecretName }}
+{{- $current := lookup "apps/v1" "Deployment" .Release.Namespace (include "audit.fullname" .) }}
+{{- $annotations := dict }}
+{{- if and $current $current.metadata $current.metadata.annotations }}
+{{- $annotations = $current.metadata.annotations }}
+{{- end }}
+{{- if hasKey $annotations "audit.openeverest.io/storage-revision" }}
+{{- $postgresSecret = get $annotations "audit.openeverest.io/storage-secret" | default "" }}
+{{- if $postgresSecret }}
+{{- $driver = "postgres" }}
+{{- else }}
+{{- $driver = "sqlite" }}
+{{- end }}
+{{- end }}
 {{- if not (has $driver (list "sqlite" "postgres")) }}
 {{- fail (printf "storage.driver must be sqlite or postgres, got %q" $driver) }}
 {{- end }}
-{{- if and (eq $driver "postgres") (not .Values.storage.postgres.uriSecretName) }}
+{{- if and (eq $driver "postgres") (not $postgresSecret) }}
 {{- fail "storage.driver=postgres requires storage.postgres.uriSecretName: the name of a Secret with the connection URI under the key \"uri\"" }}
 {{- end }}
 apiVersion: apps/v1
@@ -54,16 +68,18 @@ spec:
               value: {{ .Chart.Name | quote }}
             - name: AUDIT_RUNTIME_SECRET
               value: {{ printf "%s-postgres" (include "audit.fullname" .) | quote }}
+            - name: AUDIT_RUNTIME_CONFIG_MAP
+              value: {{ printf "%s-storage" (include "audit.fullname" .) | quote }}
             {{- if eq $driver "postgres" }}
             - name: AUDIT_DB_URI
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.storage.postgres.uriSecretName }}
+                  name: {{ $postgresSecret }}
                   key: uri
-            {{- else }}
+                  optional: true
+            {{- end }}
             - name: AUDIT_DB_PATH
               value: {{ .Values.storage.sqlite.path | quote }}
-            {{- end }}
             - name: AUDIT_CLUSTER
               value: {{ .Values.plugin.cluster | quote }}
             {{- with .Values.plugin.kinds }}
@@ -94,11 +110,15 @@ spec:
                   name: {{ . }}
                   key: password
             {{- end }}
-          {{- if eq $driver "sqlite" }}
           volumeMounts:
             - name: data
               mountPath: {{ dir .Values.storage.sqlite.path | quote }}
-          {{- end }}
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.service.port }}
+            periodSeconds: 10
+            failureThreshold: 18
           livenessProbe:
             httpGet:
               path: /healthz
@@ -107,13 +127,12 @@ spec:
             periodSeconds: 15
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: {{ .Values.service.port }}
             initialDelaySeconds: 3
             periodSeconds: 10
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-      {{- if eq $driver "sqlite" }}
       volumes:
         - name: data
           {{- if .Values.storage.persistence.enabled }}
@@ -122,4 +141,3 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
-      {{- end }}

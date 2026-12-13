@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/openeverest/plugin-audit/backend/internal/config"
+	"github.com/openeverest/plugin-audit/backend/internal/observability"
 	"github.com/openeverest/plugin-audit/backend/internal/store"
 )
 
@@ -42,6 +43,11 @@ type Consumer struct {
 	http        *http.Client
 	tokens      *tokenSource
 	idleTimeout time.Duration
+	observer    *observability.Runtime
+}
+
+func (c *Consumer) Observe(observer *observability.Runtime) {
+	c.observer = observer
 }
 
 func New(cfg config.Config, st store.Store) *Consumer {
@@ -76,15 +82,24 @@ func (c *Consumer) Run(ctx context.Context) {
 			return
 		}
 		if errors.Is(err, errCursorGone) {
-			log.Printf("%v, listing the events again", err)
+			c.observeConsumer("listing", err.Error())
+			if c.observer != nil {
+				c.observer.Reconnected()
+			}
+			log.Printf("level=info component=consumer state=cursor_expired reason=%q", err)
 			if err := c.store.SaveCursor(ctx, ""); err != nil {
-				log.Printf("reset cursor: %v", err)
+				log.Printf("level=error component=consumer action=reset_cursor error=%q", err)
 			}
 			backoff = time.Second
 			continue
 		}
 		if err != nil {
-			log.Printf("event stream error: %v (retry in %s)", err, backoff)
+			c.observeConsumer("backoff", err.Error())
+			if c.observer != nil {
+				c.observer.Reconnected()
+			}
+			log.Printf("level=error component=consumer state=backoff retry=%s error=%q",
+				backoff, err)
 			select {
 			case <-ctx.Done():
 				return
@@ -136,7 +151,11 @@ func (c *Consumer) saveCursor(ctx context.Context, cursor string) error {
 		return nil
 	}
 	if err := c.store.SaveCursor(ctx, c.filterKey()+" "+cursor); err != nil {
+		c.observeStoreError(err)
 		return fmt.Errorf("save cursor: %w", err)
+	}
+	if c.observer != nil {
+		c.observer.CursorSaved(time.Now().UTC())
 	}
 	return nil
 }
@@ -167,6 +186,7 @@ type eventList struct {
 
 // list stores all the events and returns the resourceVersion to stream from.
 func (c *Consumer) list(ctx context.Context) (string, error) {
+	c.observeConsumer("listing", "")
 	var resourceVersion, cont string
 	total := 0
 	for {
@@ -202,12 +222,14 @@ func (c *Consumer) list(ctx context.Context) (string, error) {
 	if resourceVersion == "" {
 		return "", errors.New("the event list has no resourceVersion")
 	}
-	log.Printf("listed %d events of cluster %q (resourceVersion %s)", total, c.cfg.Cluster, resourceVersion)
+	log.Printf("level=info component=consumer state=listed cluster=%q events=%d resource_version=%q",
+		c.cfg.Cluster, total, resourceVersion)
 	return resourceVersion, nil
 }
 
 // watch stores the events streamed from cursor until the stream ends.
 func (c *Consumer) watch(ctx context.Context, cursor string) error {
+	c.observeConsumer("streaming", "")
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	q := c.filters()
@@ -218,7 +240,8 @@ func (c *Consumer) watch(ctx context.Context, cursor string) error {
 		return fmt.Errorf("watch events: %w", err)
 	}
 	defer resp.Body.Close()
-	log.Printf("streaming the events of cluster %q from %s", c.cfg.Cluster, cursor)
+	log.Printf("level=info component=consumer state=streaming cluster=%q resource_version=%q",
+		c.cfg.Cluster, cursor)
 
 	// Reconnect when the stream goes silent, e.g. behind a proxy that dropped the
 	// connection without closing it.
@@ -367,7 +390,7 @@ func (c *Consumer) record(ctx context.Context, raw json.RawMessage) error {
 		return fmt.Errorf("decode event: %w", err)
 	}
 	if ev.Name == "" {
-		return fmt.Errorf("event without a name: %s", raw)
+		return errors.New("event without a name")
 	}
 	if ev.OccurredAt.IsZero() {
 		ev.OccurredAt = time.Now().UTC()
@@ -398,7 +421,25 @@ func (c *Consumer) record(ctx context.Context, raw json.RawMessage) error {
 		e.Instance = e.ResourceName
 	}
 	if err := c.store.Insert(ctx, e); err != nil {
+		if c.observer != nil {
+			c.observer.EventIngested(e.OccurredAt, err)
+		}
 		return fmt.Errorf("store event %s: %w", ev.Name, err)
 	}
+	if c.observer != nil {
+		c.observer.EventIngested(e.OccurredAt, nil)
+	}
 	return nil
+}
+
+func (c *Consumer) observeConsumer(state, failure string) {
+	if c.observer != nil {
+		c.observer.Consumer(state, failure)
+	}
+}
+
+func (c *Consumer) observeStoreError(err error) {
+	if c.observer != nil {
+		c.observer.EventIngested(time.Time{}, err)
+	}
 }

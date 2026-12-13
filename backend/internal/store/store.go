@@ -136,6 +136,8 @@ type Stats struct {
 
 // Store is the abstraction over the persistence layer.
 type Store interface {
+	Ping(ctx context.Context) error
+	PoolStats() PoolStats
 	Insert(ctx context.Context, e *Event) error
 	Get(ctx context.Context, id int64) (*Event, error)
 	Query(ctx context.Context, f Filter) ([]Event, error)
@@ -152,6 +154,15 @@ type Store interface {
 	LatestCursor(ctx context.Context) (string, error)
 	SaveCursor(ctx context.Context, cursor string) error
 	Close() error
+}
+
+type PoolStats struct {
+	OpenConnections int
+	InUse           int
+	Idle            int
+	MaxOpen         int
+	WaitCount       int64
+	WaitDuration    time.Duration
 }
 
 // Open opens (and migrates) the store of driver: "sqlite" with the path of
@@ -184,6 +195,22 @@ type dialect struct {
 type sqlStore struct {
 	db *sql.DB
 	d  dialect
+}
+
+func (s *sqlStore) Ping(ctx context.Context) error {
+	return s.db.PingContext(ctx)
+}
+
+func (s *sqlStore) PoolStats() PoolStats {
+	stats := s.db.Stats()
+	return PoolStats{
+		OpenConnections: stats.OpenConnections,
+		InUse:           stats.InUse,
+		Idle:            stats.Idle,
+		MaxOpen:         stats.MaxOpenConnections,
+		WaitCount:       stats.WaitCount,
+		WaitDuration:    stats.WaitDuration,
+	}
 }
 
 func (s *sqlStore) bind(q string) string {

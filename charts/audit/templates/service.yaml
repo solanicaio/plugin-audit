@@ -6,6 +6,9 @@ metadata:
   labels:
     {{- include "audit.labels" . | nindent 4 }}
 spec:
+  # Keep degraded Pods addressable so an operator can use the Settings API to
+  # recover from an invalid or unavailable store.
+  publishNotReadyAddresses: true
   selector:
     {{- include "audit.selectorLabels" . | nindent 4 }}
   ports:

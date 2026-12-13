@@ -26,6 +26,7 @@ import (
 	"github.com/openeverest/plugin-audit/backend/internal/api"
 	"github.com/openeverest/plugin-audit/backend/internal/config"
 	"github.com/openeverest/plugin-audit/backend/internal/consumer"
+	"github.com/openeverest/plugin-audit/backend/internal/observability"
 	"github.com/openeverest/plugin-audit/backend/internal/settings"
 	"github.com/openeverest/plugin-audit/backend/internal/store"
 )
@@ -38,50 +39,89 @@ var iconData []byte
 
 func main() {
 	cfg := config.FromEnv()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
+	runtimeSettings, settingsErr := settings.NewInCluster(cfg, nil)
+	var startupStoreErr error
+	if settingsErr != nil {
+		log.Printf("level=warn component=settings state=unavailable error=%q", settingsErr)
+	} else {
+		resolved, err := runtimeSettings.Resolve(ctx, cfg)
+		cfg = resolved
+		if err != nil {
+			startupStoreErr = err
+			log.Printf("level=error component=settings action=resolve_storage error=%q", err)
+		}
+	}
+
+	observer := observability.New(cfg.DBDriver)
 	dsn, dbInfo := cfg.DBPath, cfg.DBDriver+" "+cfg.DBPath
 	if cfg.DBDriver == "postgres" {
 		// The URI holds the password, so it isn't logged.
 		dsn, dbInfo = cfg.DBURI, cfg.DBDriver
 	}
-	st, err := store.Open(cfg.DBDriver, dsn)
-	if err != nil {
-		log.Fatalf("open store: %v", err)
+	var st store.Store
+	storeErr := startupStoreErr
+	if storeErr == nil {
+		st, storeErr = store.Open(cfg.DBDriver, dsn)
 	}
-	defer st.Close()
+	if storeErr != nil {
+		log.Printf("level=error component=store state=unavailable recovery=true error=%q",
+			storeErr)
+		observer.SetProbe(cfg.DBDriver, nil, nil)
+	} else {
+		observer.SetProbe(cfg.DBDriver, func() error {
+			probeCtx, probeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer probeCancel()
+			return st.Ping(probeCtx)
+		}, func() observability.PoolStats {
+			stats := st.PoolStats()
+			return observability.PoolStats{
+				OpenConnections: stats.OpenConnections,
+				InUse:           stats.InUse,
+				Idle:            stats.Idle,
+				MaxOpen:         stats.MaxOpen,
+				WaitCount:       stats.WaitCount,
+				WaitDuration:    stats.WaitDuration,
+			}
+		})
+		defer st.Close()
+	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	// Start the SSE event consumer in the background.
 	cons := consumer.New(cfg, st)
-	go cons.Run(ctx)
+	cons.Observe(observer)
+	if st != nil {
+		go cons.Run(ctx)
+	} else {
+		observer.Consumer("unavailable", storeErr.Error())
+	}
+	if runtimeSettings != nil {
+		runtimeSettings.SetServiceToken(cons.Token)
+	}
 
 	mux := http.NewServeMux()
-	runtimeSettings, settingsErr := settings.NewInCluster(cfg, cons.Token)
-	if settingsErr != nil {
-		log.Printf("runtime storage settings unavailable: %v", settingsErr)
-	}
+	observer.Register(mux)
 	api.Register(mux, st, distFS, iconData, settings.NewHandler(runtimeSettings, settingsErr))
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           mux,
+		Handler:           observer.Middleware(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	go func() {
-		log.Printf("plugin-audit listening on :%s (everest API: %s, db: %s)",
+		log.Printf("level=info component=server action=listen port=%s everest_api=%q db=%q",
 			cfg.Port, cfg.EverestAPIURL, dbInfo)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("server error: %v", err)
+			log.Fatalf("level=fatal component=server error=%q", err)
 		}
 	}()
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
-	log.Println("shutting down")
+	log.Printf("level=info component=server action=shutdown")
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutdownCancel()

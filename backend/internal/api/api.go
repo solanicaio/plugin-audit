@@ -23,11 +23,6 @@ func Register(
 	icon []byte,
 	settingsHandlers ...*settings.Handler,
 ) {
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
-	})
-
 	mux.HandleFunc("GET /main.js", func(w http.ResponseWriter, _ *http.Request) {
 		data, err := distFS.ReadFile("dist/main.js")
 		if err != nil {
@@ -97,6 +92,9 @@ type filterRequest struct {
 }
 
 func (h *handlers) query(w http.ResponseWriter, r *http.Request) {
+	if h.unavailable(w) {
+		return
+	}
 	f, ok := readFilter(w, r)
 	if !ok {
 		return
@@ -118,6 +116,9 @@ func (h *handlers) query(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handlers) get(w http.ResponseWriter, r *http.Request) {
+	if h.unavailable(w) {
+		return
+	}
 	var req struct {
 		ID int64 `json:"id"`
 	}
@@ -138,6 +139,9 @@ func (h *handlers) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handlers) facets(w http.ResponseWriter, r *http.Request) {
+	if h.unavailable(w) {
+		return
+	}
 	q, ok := readFilter(w, r)
 	if !ok {
 		return
@@ -152,6 +156,9 @@ func (h *handlers) facets(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handlers) stats(w http.ResponseWriter, r *http.Request) {
+	if h.unavailable(w) {
+		return
+	}
 	f, ok := readFilter(w, r)
 	if !ok {
 		return
@@ -163,6 +170,14 @@ func (h *handlers) stats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s)
+}
+
+func (h *handlers) unavailable(w http.ResponseWriter) bool {
+	if h.st != nil {
+		return false
+	}
+	writeError(w, http.StatusServiceUnavailable, "audit storage is unavailable")
+	return true
 }
 
 // readJSON decodes the request body into v. An empty body leaves v unchanged.

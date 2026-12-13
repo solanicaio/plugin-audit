@@ -25,6 +25,13 @@ const (
 	revisionAnnotation = "audit.openeverest.io/storage-revision"
 )
 
+const (
+	configDriver     = "driver"
+	configSource     = "source"
+	configSecretName = "secretName"
+	configInstance   = "instance"
+)
+
 type State struct {
 	Driver       string           `json:"driver"`
 	Source       string           `json:"source,omitempty"`
@@ -81,45 +88,21 @@ func NewInCluster(
 	}, nil
 }
 
+func (s *Service) SetServiceToken(serviceToken func(context.Context) (string, error)) {
+	s.serviceToken = serviceToken
+}
+
 func (s *Service) Get(ctx context.Context, delegatedToken string) (*State, error) {
 	token, legacy, err := s.authorizedToken(ctx, delegatedToken)
 	if err != nil {
 		return nil, err
 	}
-	dep, err := s.cluster.getDeployment(ctx, s.cfg.RuntimeNamespace, s.cfg.RuntimeDeployment)
+	state, err := s.currentState(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("get audit deployment: %w", err)
+		return nil, err
 	}
-	state := &State{Driver: "sqlite", Secrets: []string{}, Instances: []InstanceOption{}}
-	for _, container := range dep.Spec.Template.Spec.Containers {
-		if container.Name == s.cfg.RuntimeContainer {
-			for _, env := range container.Env {
-				if env.Name == "AUDIT_DB_DRIVER" {
-					state.Driver = env.Value
-					break
-				}
-			}
-		}
-	}
-	state.Source = dep.Metadata.Annotations[sourceAnnotation]
-	state.SecretName = dep.Metadata.Annotations[secretAnnotation]
-	for _, container := range dep.Spec.Template.Spec.Containers {
-		if container.Name != s.cfg.RuntimeContainer {
-			continue
-		}
-		for _, env := range container.Env {
-			if state.SecretName == "" && env.Name == "AUDIT_DB_URI" {
-				state.SecretName = env.ValueFrom.SecretKeyRef.Name
-				state.Source = "secret"
-			}
-		}
-	}
-	if ref := dep.Metadata.Annotations[instanceAnnotation]; ref != "" {
-		namespace, name, ok := strings.Cut(ref, "/")
-		if ok {
-			state.Instance = &InstanceOption{Namespace: namespace, Name: name}
-		}
-	}
+	state.Secrets = []string{}
+	state.Instances = []InstanceOption{}
 	if legacy {
 		state.CanConfigure = true
 	} else {
@@ -169,6 +152,52 @@ func (s *Service) Get(ctx context.Context, delegatedToken string) (*State, error
 	return state, nil
 }
 
+func (s *Service) currentState(ctx context.Context) (*State, error) {
+	stored, err := s.cluster.getConfigMap(ctx, s.cfg.RuntimeNamespace, s.cfg.RuntimeConfigMap)
+	if err == nil {
+		state := stateFromConfigMap(stored.Data)
+		return &state, nil
+	}
+	if !isNotFound(err) {
+		return nil, fmt.Errorf("get runtime storage configuration: %w", err)
+	}
+	dep, err := s.cluster.getDeployment(ctx, s.cfg.RuntimeNamespace, s.cfg.RuntimeDeployment)
+	if err != nil {
+		return nil, fmt.Errorf("get audit deployment: %w", err)
+	}
+	state := &State{Driver: "sqlite"}
+	for _, container := range dep.Spec.Template.Spec.Containers {
+		if container.Name == s.cfg.RuntimeContainer {
+			for _, env := range container.Env {
+				if env.Name == "AUDIT_DB_DRIVER" {
+					state.Driver = env.Value
+					break
+				}
+			}
+		}
+	}
+	state.Source = dep.Metadata.Annotations[sourceAnnotation]
+	state.SecretName = dep.Metadata.Annotations[secretAnnotation]
+	for _, container := range dep.Spec.Template.Spec.Containers {
+		if container.Name != s.cfg.RuntimeContainer {
+			continue
+		}
+		for _, env := range container.Env {
+			if state.SecretName == "" && env.Name == "AUDIT_DB_URI" {
+				state.SecretName = env.ValueFrom.SecretKeyRef.Name
+				state.Source = "secret"
+			}
+		}
+	}
+	if ref := dep.Metadata.Annotations[instanceAnnotation]; ref != "" {
+		namespace, name, ok := strings.Cut(ref, "/")
+		if ok {
+			state.Instance = &InstanceOption{Namespace: namespace, Name: name}
+		}
+	}
+	return state, nil
+}
+
 func (s *Service) Save(ctx context.Context, delegatedToken string, req SaveRequest) error {
 	token, legacy, err := s.authorizedToken(ctx, delegatedToken)
 	if err != nil {
@@ -192,28 +221,38 @@ func (s *Service) Save(ctx context.Context, delegatedToken string, req SaveReque
 		return errForbidden
 	}
 
-	patch := deploymentPatch{
-		Metadata: patchMetadata{Annotations: map[string]string{
-			sourceAnnotation:   req.Source,
-			secretAnnotation:   "",
-			instanceAnnotation: "",
-			revisionAnnotation: s.now().UTC().Format(time.RFC3339Nano),
-		}},
+	storage := map[string]string{
+		configDriver:     req.Driver,
+		configSource:     "",
+		configSecretName: "",
+		configInstance:   "",
 	}
 	switch req.Driver {
 	case "sqlite":
-		patch.Spec = deploymentSpec(s.cfg.RuntimeContainer, "sqlite", "", "")
-		patch.Metadata.Annotations[sourceAnnotation] = ""
 	case "postgres":
 		secretName, instance, err := s.resolvePostgres(ctx, token, legacy, req)
 		if err != nil {
 			return err
 		}
-		patch.Spec = deploymentSpec(s.cfg.RuntimeContainer, "postgres", secretName, "uri")
-		patch.Metadata.Annotations[secretAnnotation] = secretName
-		patch.Metadata.Annotations[instanceAnnotation] = instance
+		storage[configSource] = req.Source
+		storage[configSecretName] = secretName
+		storage[configInstance] = instance
 	default:
 		return fmt.Errorf("%w: driver must be sqlite or postgres", errBadRequest)
+	}
+	if err := s.cluster.upsertConfigMap(
+		ctx,
+		s.cfg.RuntimeNamespace,
+		s.cfg.RuntimeConfigMap,
+		s.cfg.RuntimeDeployment,
+		storage,
+	); err != nil {
+		return fmt.Errorf("save runtime storage configuration: %w", err)
+	}
+	patch := deploymentPatch{
+		Metadata: patchMetadata{Annotations: map[string]string{
+			revisionAnnotation: s.now().UTC().Format(time.RFC3339Nano),
+		}},
 	}
 	patch.Spec.Template.Metadata.Annotations = map[string]string{
 		revisionAnnotation: s.now().UTC().Format(time.RFC3339Nano),
@@ -226,6 +265,94 @@ func (s *Service) Save(ctx context.Context, delegatedToken string, req SaveReque
 		return fmt.Errorf("update audit deployment: %w", err)
 	}
 	return nil
+}
+
+// Resolve applies the durable runtime configuration, when present, to cfg.
+// It returns the original cfg for Helm-only installations.
+func (s *Service) Resolve(ctx context.Context, cfg config.Config) (config.Config, error) {
+	stored, err := s.cluster.getConfigMap(
+		ctx, s.cfg.RuntimeNamespace, s.cfg.RuntimeConfigMap,
+	)
+	if isNotFound(err) {
+		initial, stateErr := s.currentState(ctx)
+		if stateErr != nil {
+			return cfg, stateErr
+		}
+		if err := s.cluster.upsertConfigMap(
+			ctx,
+			s.cfg.RuntimeNamespace,
+			s.cfg.RuntimeConfigMap,
+			s.cfg.RuntimeDeployment,
+			configMapData(*initial),
+		); err != nil {
+			return cfg, fmt.Errorf("migrate runtime storage configuration: %w", err)
+		}
+		return s.resolveState(ctx, *initial, cfg)
+	}
+	if err != nil {
+		return cfg, fmt.Errorf("get runtime storage configuration: %w", err)
+	}
+	state := stateFromConfigMap(stored.Data)
+	return s.resolveState(ctx, state, cfg)
+}
+
+func (s *Service) resolveState(
+	ctx context.Context,
+	state State,
+	cfg config.Config,
+) (config.Config, error) {
+	switch state.Driver {
+	case "sqlite":
+		cfg.DBDriver = "sqlite"
+		cfg.DBURI = ""
+		return cfg, nil
+	case "postgres":
+		cfg.DBDriver = "postgres"
+		cfg.DBURI = ""
+		if state.SecretName == "" {
+			return cfg, errors.New("runtime storage configuration is missing secretName")
+		}
+		secret, err := s.cluster.getSecret(
+			ctx, s.cfg.RuntimeNamespace, state.SecretName,
+		)
+		if err != nil {
+			return cfg, fmt.Errorf("read runtime storage Secret: %w", err)
+		}
+		uri, err := decodeSecretURI(secret)
+		if err != nil {
+			return cfg, err
+		}
+		cfg.DBURI = uri
+		return cfg, nil
+	default:
+		return cfg, fmt.Errorf("runtime storage configuration has invalid driver %q", state.Driver)
+	}
+}
+
+func configMapData(state State) map[string]string {
+	ref := ""
+	if state.Instance != nil {
+		ref = state.Instance.Namespace + "/" + state.Instance.Name
+	}
+	return map[string]string{
+		configDriver:     state.Driver,
+		configSource:     state.Source,
+		configSecretName: state.SecretName,
+		configInstance:   ref,
+	}
+}
+
+func stateFromConfigMap(data map[string]string) State {
+	state := State{Driver: data[configDriver]}
+	state.Source = data[configSource]
+	state.SecretName = data[configSecretName]
+	if ref := data[configInstance]; ref != "" {
+		namespace, name, ok := strings.Cut(ref, "/")
+		if ok {
+			state.Instance = &InstanceOption{Namespace: namespace, Name: name}
+		}
+	}
+	return state
 }
 
 // authorizedToken uses the delegated caller token when the host provides one.
@@ -498,32 +625,8 @@ type patchSpec struct {
 		Metadata struct {
 			Annotations map[string]string `json:"annotations"`
 		} `json:"metadata"`
-		Spec struct {
-			Containers []patchContainer `json:"containers"`
-		} `json:"spec"`
+		Spec struct{} `json:"spec"`
 	} `json:"template"`
-}
-
-type patchContainer struct {
-	Name string           `json:"name"`
-	Env  []map[string]any `json:"env"`
-}
-
-func deploymentSpec(container, driver, secretName, key string) patchSpec {
-	var spec patchSpec
-	env := []map[string]any{{"name": "AUDIT_DB_DRIVER", "value": driver}}
-	if secretName == "" {
-		env = append(env, map[string]any{"name": "AUDIT_DB_URI", "$patch": "delete"})
-	} else {
-		env = append(env, map[string]any{
-			"name": "AUDIT_DB_URI",
-			"valueFrom": map[string]any{
-				"secretKeyRef": map[string]string{"name": secretName, "key": key},
-			},
-		})
-	}
-	spec.Template.Spec.Containers = []patchContainer{{Name: container, Env: env}}
-	return spec
 }
 
 func decodeSecretURI(item *secret) (string, error) {

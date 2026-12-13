@@ -13,3 +13,6 @@ rules:
   - apiGroups: [""]
     resources: [secrets]
     verbs: [get, list, create, patch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, create, patch]

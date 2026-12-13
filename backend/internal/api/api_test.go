@@ -49,3 +49,21 @@ func TestAuditDataIsOnlyServedOnPOST(t *testing.T) {
 		t.Errorf("POST /api/events/query with an unknown field: %d, want 400", rec.Code)
 	}
 }
+
+func TestAPIReportsDegradedStoreUnavailable(t *testing.T) {
+	mux := http.NewServeMux()
+	Register(mux, nil, embed.FS{}, nil)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(
+		rec,
+		httptest.NewRequest(
+			http.MethodPost,
+			"/api/events/query",
+			strings.NewReader(`{"limit":1}`),
+		),
+	)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("query status = %d, want 503: %s", rec.Code, rec.Body.String())
+	}
+}

@@ -40,6 +40,8 @@ type Config struct {
 	RuntimeContainer string
 	// RuntimeSecret is the Secret created for a URI or instance connection.
 	RuntimeSecret string
+	// RuntimeConfigMap is the non-Helm-managed desired storage state.
+	RuntimeConfigMap string
 
 	// Cluster is the OpenEverest cluster whose lifecycle events are recorded.
 	Cluster string
@@ -66,6 +68,7 @@ func FromEnv() Config {
 		),
 		RuntimeContainer: getenv("AUDIT_RUNTIME_CONTAINER", "audit"),
 		RuntimeSecret:    getenv("AUDIT_RUNTIME_SECRET", "audit-postgres"),
+		RuntimeConfigMap: getenv("AUDIT_RUNTIME_CONFIG_MAP", "audit-storage"),
 		Cluster:          getenv("AUDIT_CLUSTER", "main"),
 		Namespaces:       os.Getenv("AUDIT_NAMESPACES"),
 		Kinds:            os.Getenv("AUDIT_KINDS"),
