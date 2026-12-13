@@ -6,9 +6,17 @@ import { resolveRange } from './filters';
 import type { Facets, FilterState, Histogram, ListResponse, Stats } from './types';
 
 const PAGE_SIZE = 100;
+const TRANSIENT_RETRY_DELAY_MS = 1500;
+const TRANSIENT_RETRY_ATTEMPTS = 40;
 
 // The most events an export returns, newest first.
 export const MAX_EXPORT = 10000;
+
+class HTTPError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
 
 async function request(path: string, body: unknown): Promise<Response> {
   const res = await pluginFetch(path, {
@@ -24,13 +32,27 @@ async function request(path: string, body: unknown): Promise<Response> {
     } catch {
       // not JSON
     }
-    throw new Error(message || `HTTP ${res.status}`);
+    throw new HTTPError(message || `HTTP ${res.status}`, res.status);
   }
   return res;
 }
 
-const post = async <T>(path: string, body: unknown): Promise<T> =>
-  (await request(path, body)).json() as Promise<T>;
+const post = async <T>(path: string, body: unknown): Promise<T> => {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return (await request(path, body)).json() as Promise<T>;
+    } catch (error) {
+      if (
+        !(error instanceof HTTPError) ||
+        ![502, 503, 504].includes(error.status) ||
+        attempt >= TRANSIENT_RETRY_ATTEMPTS - 1
+      ) {
+        throw error;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS));
+    }
+  }
+};
 
 // Query is the filter sent to the backend, with the time range resolved.
 export type Query = ReturnType<typeof toQuery>;

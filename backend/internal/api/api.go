@@ -12,10 +12,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openeverest/plugin-audit/backend/internal/settings"
 	"github.com/openeverest/plugin-audit/backend/internal/store"
 )
 
-func Register(mux *http.ServeMux, st store.Store, distFS embed.FS, icon []byte) {
+func Register(
+	mux *http.ServeMux,
+	st store.Store,
+	distFS embed.FS,
+	icon []byte,
+	settingsHandlers ...*settings.Handler,
+) {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
@@ -48,6 +55,11 @@ func Register(mux *http.ServeMux, st store.Store, distFS embed.FS, icon []byte) 
 	mux.HandleFunc("POST /api/stats", h.stats)
 	mux.HandleFunc("POST /api/histogram", h.histogram)
 	mux.HandleFunc("POST /api/export", h.export)
+	for _, handler := range settingsHandlers {
+		if handler != nil {
+			handler.Register(mux)
+		}
+	}
 }
 
 type handlers struct {

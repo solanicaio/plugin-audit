@@ -61,6 +61,12 @@ func New(cfg config.Config, st store.Store) *Consumer {
 	}
 }
 
+// Token returns the daemon's OpenEverest token for runtime settings fallback
+// on older hosts that do not mint delegated user tokens.
+func (c *Consumer) Token(ctx context.Context) (string, error) {
+	return c.tokens.Token(ctx)
+}
+
 // Run records events until ctx is done, reconnecting with exponential backoff.
 func (c *Consumer) Run(ctx context.Context) {
 	backoff := time.Second
