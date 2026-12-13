@@ -61,7 +61,7 @@ func (s *tokenSource) Token(ctx context.Context) (string, error) {
 		if err == nil {
 			return s.accessToken, nil
 		}
-		log.Printf("refreshing the access token failed, logging in again: %v", err)
+		log.Printf("level=warn component=auth action=refresh_token_failed error=%q", err)
 		s.refreshToken = ""
 	}
 	if err := s.request(ctx, map[string]string{
@@ -71,7 +71,7 @@ func (s *tokenSource) Token(ctx context.Context) (string, error) {
 	}); err != nil {
 		return "", err
 	}
-	log.Printf("logged in to the OpenEverest API as %q", s.user)
+	log.Printf("level=info component=auth action=login user=%q", s.user)
 	return s.accessToken, nil
 }
 

@@ -92,7 +92,7 @@ helm install audit oci://ghcr.io/openeverest/charts/audit \
   --set storage.postgres.uriSecretName=audit-db
 ```
 
-The tables are created on startup, so the database user needs to be able to create tables in it. No PVC is created.
+The tables are created on startup, so the database user needs to be able to create tables in it. The chart still provisions the SQLite PVC so switching back to SQLite from the UI remains persistent.
 
 The Plugin is always named `plugin-audit`, whatever the release name, so only one release can be installed per cluster. Upgrading from a chart that named it after the release (e.g. `audit`) deletes the old Plugin and creates `plugin-audit`; the stored events are kept on the PVC.
 
@@ -139,9 +139,16 @@ Environment variables (also configurable directly on the Deployment):
 | `EVEREST_API_URL` | auto | Override Everest API URL |
 | `EVEREST_TOKEN_PATH` | `/var/run/secrets/everest/token` | Mounted plugin service token |
 
-The chart creates a ServiceAccount that may read/write Secrets and patch only
-the audit Deployment in the release namespace. Runtime storage changes are
+The chart creates a ServiceAccount that may read Secrets in the release
+namespace, persist the runtime storage ConfigMap and generated PostgreSQL
+Secret, and patch only the audit Deployment. Runtime storage changes are
 authorized again through the delegated OpenEverest token on every request.
+
+Runtime storage choices made in the UI are stored in a durable ConfigMap owned
+by the Deployment, so Helm upgrades do not revert them to chart defaults. Helm
+values remain the initial configuration for installations that have never used
+the UI. See [operations.md](docs/operations.md) for health checks, metrics,
+alerts, and degraded-storage recovery.
 
 ---
 
@@ -157,7 +164,10 @@ All paths below are reached as `/api/...` from the host (the host strips that pr
 | POST | `/api/stats` | Counts by dimension for a filter, plus the last event time. |
 | POST | `/api/histogram` | Events over time, by severity. Body: the filter. The bucket size (`step`, seconds) is picked for at most 120 buckets. |
 | POST | `/api/export` | Download the matching events (newest 10,000) as CSV or JSON. Body: the filter and `format` (`csv` or `json`). |
-| GET | `/healthz` | Liveness/readiness. |
+| GET | `/healthz` | Liveness. |
+| GET | `/readyz` | Readiness; verifies the configured store is reachable. |
+| GET | `/api/health` | Authenticated store and consumer health snapshot. |
+| GET | `/metrics` | Prometheus metrics for requests, ingestion, consumer state, and database pool health. |
 
 The filter is a JSON object with the optional fields `providers`, `kinds`, `reasons`, `namespaces`, `actors` (lists), `severities` (`Normal`, `Warning`), `name` (object or instance name contains), `search` (any text), and `since` / `until` (RFC 3339).
 

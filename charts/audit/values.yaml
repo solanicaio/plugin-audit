@@ -102,7 +102,8 @@ storage:
     # Name of a Secret holding the connection URI under the key "uri", e.g.
     # postgres://audit:pass@pg.example:5432/audit?sslmode=require
     uriSecretName: ""
-  # The PVC of sqlite.
+  # The SQLite PVC is provisioned for every installation so a runtime switch
+  # from PostgreSQL to SQLite remains durable.
   persistence:
     enabled: true
     size: 5Gi

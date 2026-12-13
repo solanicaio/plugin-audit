@@ -19,6 +19,7 @@ type fakeCluster struct {
 	uri        string
 	patch      []byte
 	secretName string
+	configMap  map[string]string
 }
 
 func (f *fakeCluster) listSecrets(context.Context, string) ([]secret, error) {
@@ -37,6 +38,22 @@ func (f *fakeCluster) getSecret(_ context.Context, _, name string) (*secret, err
 func (f *fakeCluster) upsertSecret(_ context.Context, _, name string, value []byte) error {
 	f.secretName = name
 	f.uri = string(value)
+	return nil
+}
+
+func (f *fakeCluster) getConfigMap(context.Context, string, string) (*configMap, error) {
+	if f.configMap == nil {
+		return nil, &apiError{status: http.StatusNotFound}
+	}
+	return &configMap{Data: f.configMap}, nil
+}
+
+func (f *fakeCluster) upsertConfigMap(
+	_ context.Context,
+	_, _, _ string,
+	data map[string]string,
+) error {
+	f.configMap = data
 	return nil
 }
 
@@ -79,6 +96,7 @@ func newTestService(t *testing.T, cluster clusterClient) (*Service, *httptest.Se
 			RuntimeDeployment: "audit",
 			RuntimeContainer:  "audit",
 			RuntimeSecret:     "audit-postgres",
+			RuntimeConfigMap:  "audit-storage",
 		},
 		cluster:     cluster,
 		http:        host.Client(),
@@ -207,19 +225,126 @@ func TestSaveStorageFromEachCredentialSource(t *testing.T) {
 			if err := json.Unmarshal(cluster.patch, &patch); err != nil {
 				t.Fatal(err)
 			}
-			if patch.Metadata.Annotations[secretAnnotation] != test.wantSecret {
-				t.Fatalf("patched Secret %q, want %q", patch.Metadata.Annotations[secretAnnotation], test.wantSecret)
+			if cluster.configMap[configSecretName] != test.wantSecret {
+				t.Fatalf("saved Secret %q, want %q", cluster.configMap[configSecretName], test.wantSecret)
 			}
-			if patch.Metadata.Annotations[instanceAnnotation] != test.wantInstance {
-				t.Fatalf("patched instance %q, want %q", patch.Metadata.Annotations[instanceAnnotation], test.wantInstance)
+			if cluster.configMap[configInstance] != test.wantInstance {
+				t.Fatalf("saved instance %q, want %q", cluster.configMap[configInstance], test.wantInstance)
 			}
 			if patch.Spec.Template.Metadata.Annotations[revisionAnnotation] == "" {
 				t.Fatal("pod template is missing rollout revision")
 			}
+
 			if test.wantSecret == "audit-postgres" && cluster.uri != test.wantURI {
 				t.Fatalf("stored URI %q, want %q", cluster.uri, test.wantURI)
 			}
 		})
+	}
+}
+
+func TestResolveStorageUsesDurableConfiguration(t *testing.T) {
+	uri := "postgres://audit:password@db:5432/audit"
+	cluster := &fakeCluster{
+		configMap: map[string]string{
+			configDriver:     "postgres",
+			configSource:     "secret",
+			configSecretName: "durable-postgres",
+		},
+		secrets: []secret{{
+			Metadata: metadata{Name: "durable-postgres"},
+			Data: map[string]string{
+				"uri": base64.StdEncoding.EncodeToString([]byte(uri)),
+			},
+		}},
+	}
+	service, host := newTestService(t, cluster)
+	t.Cleanup(host.Close)
+
+	resolved, err := service.Resolve(t.Context(), config.Config{
+		DBDriver: "sqlite",
+		DBPath:   "/data/audit.db",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.DBDriver != "postgres" || resolved.DBURI != uri {
+		t.Fatalf("durable configuration was not applied: %+v", resolved)
+	}
+}
+
+func TestResolveStorageKeepsHelmDefaultsWithoutDurableConfiguration(t *testing.T) {
+	cluster := &fakeCluster{}
+	service, host := newTestService(t, cluster)
+	t.Cleanup(host.Close)
+	initial := config.Config{DBDriver: "postgres", DBURI: "postgres://helm"}
+
+	resolved, err := service.Resolve(t.Context(), initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if resolved != initial {
+		t.Fatalf("Helm defaults changed: got %+v, want %+v", resolved, initial)
+	}
+}
+
+func TestDurableConfigurationWinsOverHelmDeploymentValues(t *testing.T) {
+	uri := "postgres://audit:password@db:5432/audit"
+	cluster := &fakeCluster{
+		deployment: &deployment{},
+		configMap: map[string]string{
+			configDriver:     "postgres",
+			configSource:     "secret",
+			configSecretName: "durable-postgres",
+		},
+		secrets: []secret{{
+			Metadata: metadata{Name: "durable-postgres"},
+			Data: map[string]string{
+				"uri": base64.StdEncoding.EncodeToString([]byte(uri)),
+			},
+		}},
+	}
+	service, host := newTestService(t, cluster)
+	t.Cleanup(host.Close)
+
+	state, err := service.currentState(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Driver != "postgres" || state.SecretName != "durable-postgres" {
+		t.Fatalf("deployment state took precedence over durable configuration: %+v", state)
+	}
+	resolved, err := service.Resolve(t.Context(), config.Config{
+		DBDriver: "sqlite",
+		DBPath:   "/data/audit.db",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.DBURI != uri {
+		t.Fatalf("durable URI not resolved: %q", resolved.DBURI)
+	}
+}
+
+func TestResolveStorageFailsClosedWhenDurableSecretIsMissing(t *testing.T) {
+	cluster := &fakeCluster{
+		configMap: map[string]string{
+			configDriver:     "postgres",
+			configSecretName: "missing",
+		},
+	}
+	service, host := newTestService(t, cluster)
+	t.Cleanup(host.Close)
+
+	resolved, err := service.Resolve(t.Context(), config.Config{
+		DBDriver: "sqlite",
+		DBPath:   "/data/audit.db",
+	})
+	if err == nil {
+		t.Fatal("missing durable Secret silently fell back to Helm defaults")
+	}
+	if resolved.DBDriver != "postgres" || resolved.DBURI != "" {
+		t.Fatalf("failed durable configuration did not fail closed: %+v", resolved)
 	}
 }
 

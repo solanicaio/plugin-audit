@@ -1,4 +1,4 @@
-{{- if and (eq .Values.storage.driver "sqlite") .Values.storage.persistence.enabled }}
+{{- if .Values.storage.persistence.enabled }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

@@ -44,6 +44,9 @@ type histogramResponse struct {
 // range is the filter's since and until, which default to the oldest
 // matching event and now. All the buckets of the range are returned.
 func (h *handlers) histogram(w http.ResponseWriter, r *http.Request) {
+	if h.unavailable(w) {
+		return
+	}
 	f, ok := readFilter(w, r)
 	if !ok {
 		return
@@ -101,6 +104,9 @@ var csvHeader = []string{
 // export writes the events matching a filter, newest first, as CSV or as a
 // JSON array.
 func (h *handlers) export(w http.ResponseWriter, r *http.Request) {
+	if h.unavailable(w) {
+		return
+	}
 	var req struct {
 		filterRequest
 		Format string `json:"format"`

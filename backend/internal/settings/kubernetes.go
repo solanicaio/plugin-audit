@@ -38,9 +38,19 @@ type secretList struct {
 	Items []secret `json:"items"`
 }
 
+type configMap struct {
+	APIVersion string            `json:"apiVersion,omitempty"`
+	Kind       string            `json:"kind,omitempty"`
+	Metadata   metadata          `json:"metadata"`
+	Data       map[string]string `json:"data,omitempty"`
+}
+
 type deployment struct {
 	Metadata struct {
 		Annotations map[string]string `json:"annotations"`
+		Name        string            `json:"name"`
+		Namespace   string            `json:"namespace"`
+		UID         string            `json:"uid"`
 	} `json:"metadata"`
 	Spec struct {
 		Template struct {
@@ -67,6 +77,8 @@ type clusterClient interface {
 	listSecrets(context.Context, string) ([]secret, error)
 	getSecret(context.Context, string, string) (*secret, error)
 	upsertSecret(context.Context, string, string, []byte) error
+	getConfigMap(context.Context, string, string) (*configMap, error)
+	upsertConfigMap(context.Context, string, string, string, map[string]string) error
 	getDeployment(context.Context, string, string) (*deployment, error)
 	patchDeployment(context.Context, string, string, []byte) error
 }
@@ -130,6 +142,68 @@ func (c *kubernetesClient) getSecret(ctx context.Context, namespace, name string
 	return &result, nil
 }
 
+func (c *kubernetesClient) getConfigMap(ctx context.Context, namespace, name string) (*configMap, error) {
+	var result configMap
+	err := c.request(ctx, http.MethodGet, c.configMapPath(namespace, name), nil, "", &result)
+	if err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+func (c *kubernetesClient) upsertConfigMap(
+	ctx context.Context,
+	namespace, name, deploymentName string,
+	data map[string]string,
+) error {
+	stored, err := c.getConfigMap(ctx, namespace, name)
+	if err != nil && !isNotFound(err) {
+		return err
+	}
+	dep, err := c.getDeployment(ctx, namespace, deploymentName)
+	if err != nil {
+		return fmt.Errorf("get ConfigMap owner: %w", err)
+	}
+	body := struct {
+		APIVersion string            `json:"apiVersion,omitempty"`
+		Kind       string            `json:"kind,omitempty"`
+		Metadata   map[string]any    `json:"metadata"`
+		Data       map[string]string `json:"data,omitempty"`
+	}{
+		APIVersion: "v1",
+		Kind:       "ConfigMap",
+		Metadata: map[string]any{
+			"name":      name,
+			"namespace": namespace,
+			"ownerReferences": []map[string]any{{
+				"apiVersion": "apps/v1",
+				"kind":       "Deployment",
+				"name":       dep.Metadata.Name,
+				"uid":        dep.Metadata.UID,
+			}},
+		},
+		Data: data,
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	if stored == nil {
+		return c.request(ctx, http.MethodPost,
+			"/api/v1/namespaces/"+url.PathEscape(namespace)+"/configmaps",
+			payload, "application/json", nil)
+	}
+	patch := map[string]any{
+		"data": data,
+	}
+	payload, err = json.Marshal(patch)
+	if err != nil {
+		return err
+	}
+	return c.request(ctx, http.MethodPatch, c.configMapPath(namespace, name), payload,
+		"application/merge-patch+json", nil)
+}
+
 func (c *kubernetesClient) upsertSecret(ctx context.Context, namespace, name string, value []byte) error {
 	stored, err := c.getSecret(ctx, namespace, name)
 	if err != nil && !isNotFound(err) {
@@ -179,6 +253,10 @@ func (c *kubernetesClient) patchDeployment(ctx context.Context, namespace, name 
 
 func (c *kubernetesClient) secretPath(namespace, name string) string {
 	return "/api/v1/namespaces/" + url.PathEscape(namespace) + "/secrets/" + url.PathEscape(name)
+}
+
+func (c *kubernetesClient) configMapPath(namespace, name string) string {
+	return "/api/v1/namespaces/" + url.PathEscape(namespace) + "/configmaps/" + url.PathEscape(name)
 }
 
 func (c *kubernetesClient) deploymentPath(namespace, name string) string {

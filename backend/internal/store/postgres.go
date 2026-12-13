@@ -18,6 +18,8 @@ func ValidatePostgres(ctx context.Context, uri string) error {
 		return err
 	}
 	defer db.Close()
+	ctx, cancel := context.WithTimeout(ctx, postgresOpenTimeout)
+	defer cancel()
 	return db.PingContext(ctx)
 }
 
@@ -30,6 +32,8 @@ var postgresDialect = dialect{
 	time:     func(t time.Time) any { return t.UTC().Truncate(time.Millisecond) },
 }
 
+const postgresOpenTimeout = 15 * time.Second
+
 // OpenPostgres opens (and migrates) the PostgreSQL database at uri, e.g.
 // postgres://user:pass@host:5432/db?sslmode=require.
 func OpenPostgres(uri string) (Store, error) {
@@ -40,11 +44,13 @@ func OpenPostgres(uri string) (Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open postgres: %w", err)
 	}
-	if err := db.Ping(); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), postgresOpenTimeout)
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("connect to postgres: %w", err)
 	}
-	if _, err := db.Exec(postgresSchema); err != nil {
+	if _, err := db.ExecContext(ctx, postgresSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate postgres: %w", err)
 	}
