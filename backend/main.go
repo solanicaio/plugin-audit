@@ -58,7 +58,7 @@ func main() {
 	go cons.Run(ctx)
 
 	mux := http.NewServeMux()
-	runtimeSettings, settingsErr := settings.NewInCluster(cfg)
+	runtimeSettings, settingsErr := settings.NewInCluster(cfg, cons.Token)
 	if settingsErr != nil {
 		log.Printf("runtime storage settings unavailable: %v", settingsErr)
 	}

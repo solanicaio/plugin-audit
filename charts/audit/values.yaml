@@ -57,6 +57,24 @@ plugin:
       path: audit-log
       label: Audit Log
 
+  # The plugin backend uses these permissions only with a delegated user token,
+  # so the caller's RBAC policy still applies to every OpenEverest request.
+  delegatedAccess:
+    enabled: true
+  delegatedPermissions:
+    - verb: read
+      resource: namespaces
+    - verb: read
+      resource: instances
+    - verb: read-connection
+      resource: instances
+    - verb: read
+      resource: secrets
+    - verb: update
+      resource: secrets
+    - verb: use
+      resource: secrets
+
   # OpenEverest cluster whose lifecycle events are recorded.
   cluster: main
 

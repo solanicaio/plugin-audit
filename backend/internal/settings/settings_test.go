@@ -54,6 +54,8 @@ func newTestService(t *testing.T, cluster clusterClient) (*Service, *httptest.Se
 	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
+		case "/v1/whoami":
+			_, _ = w.Write([]byte(`{"effectiveRules":null}`))
 		case "/v1/self-access-reviews":
 			_, _ = w.Write([]byte(`{"items":[{"id":"configure","decision":"allowed"}]}`))
 		case "/v1/clusters/main/namespaces":
@@ -232,5 +234,21 @@ func TestSaveStorageRequiresDelegatedUser(t *testing.T) {
 	}
 	if cluster.patch != nil {
 		t.Fatal("deployment changed without a delegated user")
+	}
+}
+
+func TestSaveStorageAllowsLegacyServiceTokenOnlyWithRBACDisabled(t *testing.T) {
+	cluster := &fakeCluster{}
+	service, host := newTestService(t, cluster)
+	t.Cleanup(host.Close)
+	service.serviceToken = func(context.Context) (string, error) {
+		return "service-token", nil
+	}
+
+	if err := service.Save(t.Context(), "", SaveRequest{Driver: "sqlite"}); err != nil {
+		t.Fatal(err)
+	}
+	if cluster.patch == nil {
+		t.Fatal("deployment was not patched")
 	}
 }

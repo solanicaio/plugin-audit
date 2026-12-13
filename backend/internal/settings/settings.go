@@ -52,14 +52,18 @@ type SaveRequest struct {
 }
 
 type Service struct {
-	cfg         config.Config
-	cluster     clusterClient
-	http        *http.Client
-	validateURI func(context.Context, string) error
-	now         func() time.Time
+	cfg          config.Config
+	cluster      clusterClient
+	http         *http.Client
+	validateURI  func(context.Context, string) error
+	serviceToken func(context.Context) (string, error)
+	now          func() time.Time
 }
 
-func NewInCluster(cfg config.Config) (*Service, error) {
+func NewInCluster(
+	cfg config.Config,
+	serviceToken func(context.Context) (string, error),
+) (*Service, error) {
 	if cfg.RuntimeNamespace == "" || cfg.RuntimeDeployment == "" {
 		return nil, errors.New("runtime namespace and deployment are required")
 	}
@@ -68,17 +72,19 @@ func NewInCluster(cfg config.Config) (*Service, error) {
 		return nil, err
 	}
 	return &Service{
-		cfg:         cfg,
-		cluster:     client,
-		http:        &http.Client{Timeout: 30 * time.Second},
-		validateURI: store.ValidatePostgres,
-		now:         time.Now,
+		cfg:          cfg,
+		cluster:      client,
+		http:         &http.Client{Timeout: 30 * time.Second},
+		validateURI:  store.ValidatePostgres,
+		serviceToken: serviceToken,
+		now:          time.Now,
 	}, nil
 }
 
 func (s *Service) Get(ctx context.Context, delegatedToken string) (*State, error) {
-	if delegatedToken == "" {
-		return nil, errUnauthorized
+	token, err := s.authorizedToken(ctx, delegatedToken)
+	if err != nil {
+		return nil, err
 	}
 	dep, err := s.cluster.getDeployment(ctx, s.cfg.RuntimeNamespace, s.cfg.RuntimeDeployment)
 	if err != nil {
@@ -114,7 +120,7 @@ func (s *Service) Get(ctx context.Context, delegatedToken string) (*State, error
 			state.Instance = &InstanceOption{Namespace: namespace, Name: name}
 		}
 	}
-	state.CanConfigure, err = s.reviewOperation(ctx, delegatedToken, accessItem{
+	state.CanConfigure, err = s.reviewOperation(ctx, token, accessItem{
 		ID:        "configure",
 		Operation: "patchSecret",
 		Params: map[string]string{
@@ -126,7 +132,7 @@ func (s *Service) Get(ctx context.Context, delegatedToken string) (*State, error
 		return nil, err
 	}
 	if state.CanConfigure {
-		canListSecrets, reviewErr := s.reviewOperation(ctx, delegatedToken, accessItem{
+		canListSecrets, reviewErr := s.reviewOperation(ctx, token, accessItem{
 			ID:        "list-secrets",
 			Operation: "listSecrets",
 			Params: map[string]string{
@@ -148,7 +154,7 @@ func (s *Service) Get(ctx context.Context, delegatedToken string) (*State, error
 			}
 			slices.Sort(state.Secrets)
 		}
-		state.Instances, err = s.listPostgresInstances(ctx, delegatedToken)
+		state.Instances, err = s.listPostgresInstances(ctx, token)
 		if err != nil && !errors.Is(err, errForbidden) {
 			return nil, err
 		}
@@ -157,10 +163,11 @@ func (s *Service) Get(ctx context.Context, delegatedToken string) (*State, error
 }
 
 func (s *Service) Save(ctx context.Context, delegatedToken string, req SaveRequest) error {
-	if delegatedToken == "" {
-		return errUnauthorized
+	token, err := s.authorizedToken(ctx, delegatedToken)
+	if err != nil {
+		return err
 	}
-	canConfigure, err := s.reviewOperation(ctx, delegatedToken, accessItem{
+	canConfigure, err := s.reviewOperation(ctx, token, accessItem{
 		ID:        "configure",
 		Operation: "patchSecret",
 		Params: map[string]string{
@@ -188,7 +195,7 @@ func (s *Service) Save(ctx context.Context, delegatedToken string, req SaveReque
 		patch.Spec = deploymentSpec(s.cfg.RuntimeContainer, "sqlite", "", "")
 		patch.Metadata.Annotations[sourceAnnotation] = ""
 	case "postgres":
-		secretName, instance, err := s.resolvePostgres(ctx, delegatedToken, req)
+		secretName, instance, err := s.resolvePostgres(ctx, token, req)
 		if err != nil {
 			return err
 		}
@@ -209,6 +216,32 @@ func (s *Service) Save(ctx context.Context, delegatedToken string, req SaveReque
 		return fmt.Errorf("update audit deployment: %w", err)
 	}
 	return nil
+}
+
+// authorizedToken uses the delegated caller token when the host provides one.
+// Older OpenEverest releases did not forward it; on those releases the service
+// token is accepted only while /whoami confirms RBAC is disabled.
+func (s *Service) authorizedToken(ctx context.Context, delegatedToken string) (string, error) {
+	if delegatedToken != "" {
+		return delegatedToken, nil
+	}
+	if s.serviceToken == nil {
+		return "", errUnauthorized
+	}
+	token, err := s.serviceToken(ctx)
+	if err != nil {
+		return "", fmt.Errorf("%w: get OpenEverest service token: %v", errUnauthorized, err)
+	}
+	var who struct {
+		EffectiveRules *int `json:"effectiveRules"`
+	}
+	if err := s.hostJSON(ctx, token, http.MethodGet, "/v1/whoami", nil, &who); err != nil {
+		return "", err
+	}
+	if who.EffectiveRules != nil {
+		return "", errUnauthorized
+	}
+	return token, nil
 }
 
 func (s *Service) resolvePostgres(
