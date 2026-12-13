@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -390,6 +391,18 @@ func TestBackfillsInstances(t *testing.T) {
 		}
 	}
 	st.Close()
+	legacy, err := sql.Open(
+		"sqlite",
+		fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)", path),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.Exec(`DELETE FROM schema_migrations`); err != nil {
+		legacy.Close()
+		t.Fatal(err)
+	}
+	legacy.Close()
 
 	st, err = OpenSQLite(path)
 	if err != nil {
@@ -402,6 +415,287 @@ func TestBackfillsInstances(t *testing.T) {
 	}
 	if len(got) != 2 || got[1].Instance != "db1" || got[0].Instance != "" {
 		t.Fatalf("got %+v, want db1 as the instance of the Instance event only", got)
+	}
+}
+
+func TestSchemaVersion(t *testing.T) {
+	eachStore(t, func(t *testing.T, st Store) {
+		version, err := st.SchemaVersion(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if version != currentSchemaVersion {
+			t.Fatalf("schema version = %d, want %d", version, currentSchemaVersion)
+		}
+	})
+}
+
+func TestRejectsDatabaseFromNewerSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.db")
+	st, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)`,
+		currentSchemaVersion+1,
+		time.Now().UTC().Format(time.RFC3339),
+	); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
+	_, err = OpenSQLite(path)
+	if err == nil || !strings.Contains(err.Error(), "newer than this binary") {
+		t.Fatalf("OpenSQLite error = %v, want newer schema rejection", err)
+	}
+}
+
+func TestMigrationRollbackCanBeRetried(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "audit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	err = migrate(db, false, migration{
+		version: 1,
+		apply: func(tx *sql.Tx) error {
+			if _, err := tx.Exec(`CREATE TABLE partial(value TEXT)`); err != nil {
+				return err
+			}
+			return errors.New("injected migration failure")
+		},
+	})
+	if err == nil {
+		t.Fatal("migration unexpectedly succeeded")
+	}
+	var count int
+	if err := db.QueryRow(
+		`SELECT COUNT(*) FROM sqlite_master WHERE name = 'partial'`,
+	).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatal("partial schema survived failed transaction")
+	}
+	if err := migrate(db, false, migration{
+		version: 1,
+		apply: func(tx *sql.Tx) error {
+			_, err := tx.Exec(`CREATE TABLE partial(value TEXT)`)
+			return err
+		},
+	}); err != nil {
+		t.Fatalf("retry migration: %v", err)
+	}
+	version, err := maxSchemaVersion(db)
+	if err != nil || version != 1 {
+		t.Fatalf("schema version = %d, %v", version, err)
+	}
+}
+
+func TestDeleteBeforeAndCapacity(t *testing.T) {
+	eachStore(t, func(t *testing.T, st Store) {
+		now := time.Now().UTC().Truncate(time.Second)
+		old := newEvent("old", "1", "Instance", "Created")
+		old.OccurredAt = now.Add(-48 * time.Hour)
+		recent := newEvent("recent", "2", "Instance", "Created")
+		recent.OccurredAt = now
+		for _, event := range []*Event{old, recent} {
+			if err := st.Insert(t.Context(), event); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		deleted, err := st.DeleteBefore(t.Context(), now.Add(-24*time.Hour), 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if deleted != 1 {
+			t.Fatalf("deleted = %d, want 1", deleted)
+		}
+		pending, err := st.MaintenancePending(t.Context())
+		if err != nil || !pending {
+			t.Fatalf("maintenance pending = %t, %v", pending, err)
+		}
+		if err := st.Maintenance(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		pending, err = st.MaintenancePending(t.Context())
+		if err != nil || pending {
+			t.Fatalf("maintenance pending after cleanup = %t, %v", pending, err)
+		}
+		capacity, err := st.Capacity(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if capacity.Rows != 1 || capacity.OldestEventAt == nil ||
+			!capacity.OldestEventAt.Equal(now) || capacity.DatabaseBytes <= 0 {
+			t.Fatalf("capacity = %+v", capacity)
+		}
+	})
+}
+
+func TestSQLiteBackupRestore(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "source.db")
+	st, err := OpenSQLite(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := newEvent("backed-up", "1", "Instance", "Created")
+	if err := st.Insert(t.Context(), event); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Maintenance(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	backup := filepath.Join(t.TempDir(), "backup.db")
+	data, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(backup, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := OpenSQLite(backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	events, err := restored.Query(t.Context(), Filter{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Name != event.Name {
+		t.Fatalf("restored events = %+v", events)
+	}
+}
+
+func TestPostgresReopenPreservesDataAndSchema(t *testing.T) {
+	uri := os.Getenv("AUDIT_TEST_POSTGRES_URI")
+	if uri == "" {
+		t.Skip("AUDIT_TEST_POSTGRES_URI is not set")
+	}
+	db, err := sql.Open("pgx", uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := fmt.Sprintf("reopen_%d", time.Now().UnixNano())
+	if _, err := db.Exec(`CREATE SCHEMA ` + schema); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		db.Exec(`DROP SCHEMA ` + schema + ` CASCADE`)
+		db.Close()
+	})
+	parsed, err := url.Parse(uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := parsed.Query()
+	query.Set("search_path", schema)
+	parsed.RawQuery = query.Encode()
+
+	first, err := OpenPostgres(parsed.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := newEvent("persisted", "1", "Instance", "Created")
+	if err := first.Insert(t.Context(), event); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := OpenPostgres(parsed.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	events, err := second.Query(t.Context(), Filter{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err := second.SchemaVersion(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Name != event.Name ||
+		version != currentSchemaVersion {
+		t.Fatalf("events %+v, schema version %d", events, version)
+	}
+}
+
+func TestPostgresLegacySchemaMigratesWithoutDataLoss(t *testing.T) {
+	uri := os.Getenv("AUDIT_TEST_POSTGRES_URI")
+	if uri == "" {
+		t.Skip("AUDIT_TEST_POSTGRES_URI is not set")
+	}
+	db, err := sql.Open("pgx", uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := fmt.Sprintf("legacy_%d", time.Now().UnixNano())
+	if _, err := db.Exec(`CREATE SCHEMA ` + schema); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		db.Exec(`DROP SCHEMA ` + schema + ` CASCADE`)
+		db.Close()
+	})
+	parsed, err := url.Parse(uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := parsed.Query()
+	query.Set("search_path", schema)
+	parsed.RawQuery = query.Encode()
+
+	legacy, err := sql.Open("pgx", parsed.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.Exec(postgresSchema); err != nil {
+		legacy.Close()
+		t.Fatal(err)
+	}
+	if _, err := legacy.Exec(`
+		INSERT INTO events(
+			resource_version, type, occurred_at, envelope, event_name, cluster
+		) VALUES ('1', 'instance.created', NOW(), '{}', 'legacy-event', 'main')`); err != nil {
+		legacy.Close()
+		t.Fatal(err)
+	}
+	legacy.Close()
+
+	migrated, err := OpenPostgres(parsed.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrated.Close()
+	events, err := migrated.Query(t.Context(), Filter{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err := migrated.SchemaVersion(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Name != "legacy-event" ||
+		version != currentSchemaVersion {
+		t.Fatalf("events %+v, schema version %d", events, version)
 	}
 }
 

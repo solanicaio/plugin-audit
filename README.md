@@ -10,9 +10,9 @@ Built for compliance and operational forensics: who did what, when, to which res
 
 | Area | Phase 1 (this release) | Phase 2 | Phase 3 | Phase 4 |
 | --- | --- | --- | --- | --- |
-| Storage | Embedded SQLite (PVC) or external PostgreSQL | — | Retention / vacuum policy | — |
+| Storage | SQLite or external PostgreSQL, versioned schema, opt-in retention | — | Cross-store migration | — |
 | UI | Filter, search, JSON drawer | Saved views | MUI + theming | — |
-| Operability | `/healthz`, single replica | — | Prom metrics, structured logs | — |
+| Operability | Health/readiness, metrics, structured logs, single replica | — | dashboards / alert bundles | — |
 | Delivery | — | — | — | Webhook / Slack / S3 export |
 
 The MVP is **deployable end-to-end**: a Helm chart installs the Plugin CR, the backend daemon consumes SSE events from the host and stores them in SQLite or PostgreSQL, and the React extension renders the audit log at `/audit` in the OpenEverest UI.
@@ -123,6 +123,11 @@ Key Helm values (see [`charts/audit/values.yaml`](charts/audit/values.yaml) for 
 | `storage.persistence.enabled` | `true` | Provision a PVC for SQLite |
 | `storage.persistence.size` | `5Gi` | PVC size |
 | `storage.sqlite.path` | `/data/audit.db` | Database file path inside the pod |
+| `retention.enabled` | `false` | Delete expired audit events on a bounded schedule |
+| `retention.maxAge` | `2160h` | Maximum event age when retention is enabled |
+| `retention.interval` | `24h` | Retention cleanup interval |
+| `retention.batchSize` | `1000` | Rows deleted per batch |
+| `retention.maxDeletesPerRun` | `100000` | Safety bound for one cleanup run |
 | `everestAPIURL` | `""` | Override Everest API URL; auto-discovered when empty |
 | `resources` | small | CPU/memory requests & limits |
 
@@ -138,6 +143,11 @@ Environment variables (also configurable directly on the Deployment):
 | `AUDIT_NAMESPACES` | (chart-driven) | CSV of namespaces |
 | `EVEREST_API_URL` | auto | Override Everest API URL |
 | `EVEREST_TOKEN_PATH` | `/var/run/secrets/everest/token` | Mounted plugin service token |
+| `AUDIT_RETENTION_ENABLED` | `false` | Enable destructive age-based retention |
+| `AUDIT_RETENTION_MAX_AGE` | `2160h` | Retention cutoff age |
+| `AUDIT_RETENTION_INTERVAL` | `24h` | Retention run interval |
+| `AUDIT_RETENTION_BATCH_SIZE` | `1000` | Rows deleted per batch |
+| `AUDIT_RETENTION_MAX_DELETES_PER_RUN` | `100000` | Maximum rows deleted per run |
 
 The chart creates a ServiceAccount that may read Secrets in the release
 namespace, persist the runtime storage ConfigMap and generated PostgreSQL
@@ -196,8 +206,8 @@ Point the running server at a real Everest API with `EVEREST_API_URL` and provid
 
 ## Roadmap
 
-- **Phase 2** — retention policy, schema migration tool.
-- **Phase 3** — structured logs, Prometheus metrics, saved filter views.
+- **Phase 2** — saved filter views and audit policy presets.
+- **Phase 3** — dashboards and alert-rule bundles.
 - **Phase 4** — outbound delivery (webhook, Slack, S3) and alerting rules.
 
 ---

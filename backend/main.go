@@ -16,6 +16,7 @@ package main
 import (
 	"context"
 	"embed"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -27,6 +28,7 @@ import (
 	"github.com/openeverest/plugin-audit/backend/internal/config"
 	"github.com/openeverest/plugin-audit/backend/internal/consumer"
 	"github.com/openeverest/plugin-audit/backend/internal/observability"
+	"github.com/openeverest/plugin-audit/backend/internal/retention"
 	"github.com/openeverest/plugin-audit/backend/internal/settings"
 	"github.com/openeverest/plugin-audit/backend/internal/store"
 )
@@ -38,7 +40,10 @@ var distFS embed.FS
 var iconData []byte
 
 func main() {
-	cfg := config.FromEnv()
+	cfg, err := config.FromEnv()
+	if err != nil {
+		log.Fatalf("level=fatal component=config error=%q", err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -66,6 +71,18 @@ func main() {
 	if storeErr == nil {
 		st, storeErr = store.Open(cfg.DBDriver, dsn)
 	}
+	if storeErr == nil {
+		schemaCtx, schemaCancel := context.WithTimeout(ctx, 5*time.Second)
+		version, versionErr := st.SchemaVersion(schemaCtx)
+		schemaCancel()
+		if versionErr != nil {
+			_ = st.Close()
+			st = nil
+			storeErr = fmt.Errorf("read schema version: %w", versionErr)
+		} else {
+			observer.SetSchemaVersion(version)
+		}
+	}
 	if storeErr != nil {
 		log.Printf("level=error component=store state=unavailable recovery=true error=%q",
 			storeErr)
@@ -86,6 +103,7 @@ func main() {
 				WaitDuration:    stats.WaitDuration,
 			}
 		})
+		go sampleCapacity(ctx, st, observer)
 		defer st.Close()
 	}
 
@@ -93,6 +111,32 @@ func main() {
 	cons.Observe(observer)
 	if st != nil {
 		go cons.Run(ctx)
+		policy := retention.Policy{
+			Enabled:          cfg.RetentionEnabled,
+			MaxAge:           cfg.RetentionMaxAge,
+			Interval:         cfg.RetentionInterval,
+			BatchSize:        cfg.RetentionBatchSize,
+			MaxDeletesPerRun: cfg.RetentionMaxDeletesPerRun,
+		}
+		if err := policy.Validate(); err != nil {
+			observer.SetStoreReady(false, err.Error())
+			log.Printf("level=error component=retention state=unavailable error=%q", err)
+		} else if policy.Enabled {
+			go retention.Run(ctx, st, policy, time.Now, func(
+				result retention.Result,
+				err error,
+			) {
+				at := time.Now().UTC()
+				observer.RetentionCompleted(at, result.Before, result.Deleted, err)
+				if err != nil {
+					log.Printf("level=error component=retention error=%q deleted=%d cutoff=%s",
+						err, result.Deleted, result.Before.Format(time.RFC3339))
+					return
+				}
+				log.Printf("level=info component=retention deleted=%d cutoff=%s",
+					result.Deleted, result.Before.Format(time.RFC3339))
+			})
+		}
 	} else {
 		observer.Consumer("unavailable", storeErr.Error())
 	}
@@ -127,4 +171,33 @@ func main() {
 	defer shutdownCancel()
 	_ = srv.Shutdown(shutdownCtx)
 	cancel()
+}
+
+func sampleCapacity(
+	ctx context.Context,
+	st store.Store,
+	observer *observability.Runtime,
+) {
+	sample := func() {
+		probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		stats, err := st.Capacity(probeCtx)
+		observer.SetCapacity(observability.CapacityStats{
+			Rows:          stats.Rows,
+			DatabaseBytes: stats.DatabaseBytes,
+			OldestEventAt: stats.OldestEventAt,
+			NewestEventAt: stats.NewestEventAt,
+		}, err)
+	}
+	sample()
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			sample()
+		}
+	}
 }

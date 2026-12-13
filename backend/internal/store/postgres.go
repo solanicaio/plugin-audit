@@ -30,6 +30,11 @@ var postgresDialect = dialect{
 	epoch:    "FLOOR(EXTRACT(EPOCH FROM occurred_at))::BIGINT",
 	numbered: true,
 	time:     func(t time.Time) any { return t.UTC().Truncate(time.Millisecond) },
+	maintenance: []string{
+		`VACUUM (ANALYZE) events`,
+	},
+	size: `SELECT pg_total_relation_size('events')`,
+	rows: `SELECT GREATEST(COALESCE(reltuples::BIGINT, 0), 0) FROM pg_class WHERE oid = 'events'::regclass`,
 }
 
 const postgresOpenTimeout = 15 * time.Second
@@ -50,7 +55,13 @@ func OpenPostgres(uri string) (Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("connect to postgres: %w", err)
 	}
-	if _, err := db.ExecContext(ctx, postgresSchema); err != nil {
+	if err := migrate(db, true, migration{
+		version: 1,
+		apply: func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, postgresSchema)
+			return err
+		},
+	}); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate postgres: %w", err)
 	}
