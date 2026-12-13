@@ -150,6 +150,9 @@ Helm-initialized storage choices. Helm values remain the initial configuration;
 the settings API updates the durable value after installation. See
 [operations.md](docs/operations.md) for health checks, metrics, alerts, and
 degraded-storage recovery.
+The operations guide also covers the one-time Helm field-ownership transfer
+when upgrading an installation configured by the first runtime-settings
+implementation.
 
 ---
 

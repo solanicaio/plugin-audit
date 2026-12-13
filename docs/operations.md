@@ -40,6 +40,13 @@ managed by Helm, so a `helm upgrade` does not replace runtime choices. The first
 upgrade from a release predating this ConfigMap preserves the old UI-managed
 Deployment selection before materializing it.
 
+When upgrading from the first runtime-settings implementation, Helm may report
+a server-side apply ownership conflict for `AUDIT_DB_URI` because that older
+implementation patched the Deployment directly. Perform that one upgrade with
+Helm's `--force-conflicts` option to transfer the field to Helm. The new backend
+does not patch storage environment fields, so later upgrades are ordinary
+upgrades.
+
 At startup the plugin resolves storage in this order:
 
 1. durable runtime ConfigMap;
