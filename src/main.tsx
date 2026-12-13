@@ -140,7 +140,7 @@ const AuditPage = (): any => {
           h(
             Typography,
             { variant: 'body2', sx: sx.subtitle },
-            `Lifecycle events of databases, backups, plugins and logins. ${summary}.`
+            `Lifecycle events of databases, backups, DuckDB queries and jobs, plugins and logins. ${summary}.`
           )
         ),
         h(

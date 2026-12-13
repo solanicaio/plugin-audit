@@ -1,7 +1,9 @@
 apiVersion: extensions.openeverest.io/v1alpha1
 kind: Plugin
 metadata:
-  name: {{ .Release.Name }}
+  # Cluster-scoped singleton keyed by the hub catalog id; must not follow the
+  # release name, or telemetry can't match it against the catalog.
+  name: plugin-audit
 spec:
   displayName: {{ .Values.plugin.displayName | quote }}
   description: {{ .Values.plugin.description | quote }}
