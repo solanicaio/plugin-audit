@@ -58,6 +58,9 @@ func (f *fakeCluster) upsertConfigMap(
 }
 
 func (f *fakeCluster) getDeployment(context.Context, string, string) (*deployment, error) {
+	if f.deployment == nil {
+		return &deployment{}, nil
+	}
 	return f.deployment, nil
 }
 
@@ -272,11 +275,11 @@ func TestResolveStorageUsesDurableConfiguration(t *testing.T) {
 	}
 }
 
-func TestResolveStorageKeepsHelmDefaultsWithoutDurableConfiguration(t *testing.T) {
+func TestResolveStorageMaterializesHelmDefaults(t *testing.T) {
 	cluster := &fakeCluster{}
 	service, host := newTestService(t, cluster)
 	t.Cleanup(host.Close)
-	initial := config.Config{DBDriver: "postgres", DBURI: "postgres://helm"}
+	initial := config.Config{DBDriver: "sqlite", DBPath: "/data/audit.db"}
 
 	resolved, err := service.Resolve(t.Context(), initial)
 	if err != nil {
@@ -285,6 +288,9 @@ func TestResolveStorageKeepsHelmDefaultsWithoutDurableConfiguration(t *testing.T
 
 	if resolved != initial {
 		t.Fatalf("Helm defaults changed: got %+v, want %+v", resolved, initial)
+	}
+	if cluster.configMap[configDriver] != "sqlite" {
+		t.Fatalf("Helm defaults were not persisted: %v", cluster.configMap)
 	}
 }
 

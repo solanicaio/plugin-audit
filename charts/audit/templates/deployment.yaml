@@ -1,8 +1,22 @@
 {{- $driver := .Values.storage.driver }}
+{{- $postgresSecret := .Values.storage.postgres.uriSecretName }}
+{{- $current := lookup "apps/v1" "Deployment" .Release.Namespace (include "audit.fullname" .) }}
+{{- $annotations := dict }}
+{{- if and $current $current.metadata $current.metadata.annotations }}
+{{- $annotations = $current.metadata.annotations }}
+{{- end }}
+{{- if hasKey $annotations "audit.openeverest.io/storage-revision" }}
+{{- $postgresSecret = get $annotations "audit.openeverest.io/storage-secret" | default "" }}
+{{- if $postgresSecret }}
+{{- $driver = "postgres" }}
+{{- else }}
+{{- $driver = "sqlite" }}
+{{- end }}
+{{- end }}
 {{- if not (has $driver (list "sqlite" "postgres")) }}
 {{- fail (printf "storage.driver must be sqlite or postgres, got %q" $driver) }}
 {{- end }}
-{{- if and (eq $driver "postgres") (not .Values.storage.postgres.uriSecretName) }}
+{{- if and (eq $driver "postgres") (not $postgresSecret) }}
 {{- fail "storage.driver=postgres requires storage.postgres.uriSecretName: the name of a Secret with the connection URI under the key \"uri\"" }}
 {{- end }}
 apiVersion: apps/v1
@@ -60,7 +74,7 @@ spec:
             - name: AUDIT_DB_URI
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.storage.postgres.uriSecretName }}
+                  name: {{ $postgresSecret }}
                   key: uri
                   optional: true
             {{- end }}

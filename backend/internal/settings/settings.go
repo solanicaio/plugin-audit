@@ -274,12 +274,33 @@ func (s *Service) Resolve(ctx context.Context, cfg config.Config) (config.Config
 		ctx, s.cfg.RuntimeNamespace, s.cfg.RuntimeConfigMap,
 	)
 	if isNotFound(err) {
-		return cfg, nil
+		initial, stateErr := s.currentState(ctx)
+		if stateErr != nil {
+			return cfg, stateErr
+		}
+		if err := s.cluster.upsertConfigMap(
+			ctx,
+			s.cfg.RuntimeNamespace,
+			s.cfg.RuntimeConfigMap,
+			s.cfg.RuntimeDeployment,
+			configMapData(*initial),
+		); err != nil {
+			return cfg, fmt.Errorf("migrate runtime storage configuration: %w", err)
+		}
+		return s.resolveState(ctx, *initial, cfg)
 	}
 	if err != nil {
 		return cfg, fmt.Errorf("get runtime storage configuration: %w", err)
 	}
 	state := stateFromConfigMap(stored.Data)
+	return s.resolveState(ctx, state, cfg)
+}
+
+func (s *Service) resolveState(
+	ctx context.Context,
+	state State,
+	cfg config.Config,
+) (config.Config, error) {
 	switch state.Driver {
 	case "sqlite":
 		cfg.DBDriver = "sqlite"
@@ -305,6 +326,19 @@ func (s *Service) Resolve(ctx context.Context, cfg config.Config) (config.Config
 		return cfg, nil
 	default:
 		return cfg, fmt.Errorf("runtime storage configuration has invalid driver %q", state.Driver)
+	}
+}
+
+func configMapData(state State) map[string]string {
+	ref := ""
+	if state.Instance != nil {
+		ref = state.Instance.Namespace + "/" + state.Instance.Name
+	}
+	return map[string]string{
+		configDriver:     state.Driver,
+		configSource:     state.Source,
+		configSecretName: state.SecretName,
+		configInstance:   ref,
 	}
 }
 

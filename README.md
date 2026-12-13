@@ -144,11 +144,12 @@ namespace, persist the runtime storage ConfigMap and generated PostgreSQL
 Secret, and patch only the audit Deployment. Runtime storage changes are
 authorized again through the delegated OpenEverest token on every request.
 
-Runtime storage choices made in the UI are stored in a durable ConfigMap owned
-by the Deployment, so Helm upgrades do not revert them to chart defaults. Helm
-values remain the initial configuration for installations that have never used
-the UI. See [operations.md](docs/operations.md) for health checks, metrics,
-alerts, and degraded-storage recovery.
+The effective storage configuration is materialized in a durable ConfigMap
+owned by the Deployment, so Helm upgrades do not silently revert either UI or
+Helm-initialized storage choices. Helm values remain the initial configuration;
+the settings API updates the durable value after installation. See
+[operations.md](docs/operations.md) for health checks, metrics, alerts, and
+degraded-storage recovery.
 
 ---
 

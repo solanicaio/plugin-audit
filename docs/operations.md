@@ -33,10 +33,12 @@ Alert on sustained or accelerating reconnects, not a single reconnect.
 
 ## Durable runtime storage
 
-Helm values are initial defaults. The first storage save through the UI creates a
-ConfigMap named by `AUDIT_RUNTIME_CONFIG_MAP` (the default chart name is
-`audit-storage`). This ConfigMap is owned by the audit Deployment and is not
-managed by Helm, so a `helm upgrade` does not replace runtime choices.
+Helm values are initial defaults. At startup the plugin materializes the effective
+choice in a ConfigMap named by `AUDIT_RUNTIME_CONFIG_MAP` (the default chart name
+is `audit-storage`). This ConfigMap is owned by the audit Deployment and is not
+managed by Helm, so a `helm upgrade` does not replace runtime choices. The first
+upgrade from a release predating this ConfigMap preserves the old UI-managed
+Deployment selection before materializing it.
 
 At startup the plugin resolves storage in this order:
 
