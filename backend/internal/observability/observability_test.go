@@ -54,9 +54,17 @@ func TestMetricsDescribeStoreConsumerAndRequests(t *testing.T) {
 			MaxOpen: 4, WaitCount: 2, WaitDuration: time.Second,
 		}
 	})
+	runtime.SetSchemaVersion(1)
+	now := time.Now().UTC()
+	runtime.SetCapacity(CapacityStats{
+		Rows:          42,
+		DatabaseBytes: 1024,
+		OldestEventAt: &now,
+	}, nil)
 	runtime.Consumer("streaming", "")
 	runtime.EventIngested(time.Now().UTC(), nil)
 	runtime.CursorSaved(time.Now().UTC())
+	runtime.RetentionCompleted(now, now.Add(-time.Hour), 7, nil)
 
 	mux := http.NewServeMux()
 	runtime.Register(mux)
@@ -81,6 +89,10 @@ func TestMetricsDescribeStoreConsumerAndRequests(t *testing.T) {
 		"plugin_audit_events_ingested_total 1",
 		"plugin_audit_consumer_cursor_updates_total 1",
 		"plugin_audit_db_open_connections 3",
+		"plugin_audit_schema_version 1",
+		"plugin_audit_events_stored_estimate 42",
+		"plugin_audit_database_bytes 1024",
+		"plugin_audit_retention_deleted_events_total 7",
 		`plugin_audit_http_requests_total{method="GET",path="GET /example"} 1`,
 		`plugin_audit_http_request_errors_total{method="GET",path="unmatched"} 1`,
 	} {

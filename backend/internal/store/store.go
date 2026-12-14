@@ -138,6 +138,7 @@ type Stats struct {
 type Store interface {
 	Ping(ctx context.Context) error
 	PoolStats() PoolStats
+	SchemaVersion(ctx context.Context) (int, error)
 	Insert(ctx context.Context, e *Event) error
 	Get(ctx context.Context, id int64) (*Event, error)
 	Query(ctx context.Context, f Filter) ([]Event, error)
@@ -153,7 +154,22 @@ type Store interface {
 	Histogram(ctx context.Context, f Filter, start time.Time, step time.Duration) ([]Bucket, error)
 	LatestCursor(ctx context.Context) (string, error)
 	SaveCursor(ctx context.Context, cursor string) error
+	DeleteBefore(ctx context.Context, before time.Time, limit int) (int64, error)
+	Maintenance(ctx context.Context) error
+	MaintenancePending(ctx context.Context) (bool, error)
+	Capacity(ctx context.Context) (Capacity, error)
 	Close() error
+}
+
+type Capacity struct {
+	Rows          int64
+	DatabaseBytes int64
+	OldestEventAt *time.Time
+	NewestEventAt *time.Time
+}
+
+func (s *sqlStore) SchemaVersion(context.Context) (int, error) {
+	return maxSchemaVersion(s.db)
 }
 
 type PoolStats struct {
@@ -187,7 +203,119 @@ type dialect struct {
 	// numbered placeholders are $1, $2, ... instead of ?.
 	numbered bool
 	// time converts a time to a query argument compared with occurred_at.
-	time func(time.Time) any
+	time        func(time.Time) any
+	maintenance []string
+	size        string
+	rows        string
+}
+
+func (s *sqlStore) DeleteBefore(
+	ctx context.Context,
+	before time.Time,
+	limit int,
+) (int64, error) {
+	if limit <= 0 {
+		return 0, errors.New("delete limit must be positive")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	result, err := tx.ExecContext(ctx, s.bind(`
+		DELETE FROM events
+		WHERE id IN (
+		  SELECT id FROM events
+		  WHERE occurred_at < ?
+		  ORDER BY occurred_at, id
+		  LIMIT ?
+		)`), s.d.time(before), limit)
+	if err != nil {
+		_ = tx.Rollback()
+		return 0, err
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		_ = tx.Rollback()
+		return 0, err
+	}
+	if deleted > 0 {
+		if err := s.setMaintenancePending(ctx, tx, true); err != nil {
+			_ = tx.Rollback()
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return deleted, nil
+}
+
+func (s *sqlStore) Maintenance(ctx context.Context) error {
+	for _, statement := range s.d.maintenance {
+		if _, err := s.db.ExecContext(ctx, statement); err != nil {
+			return err
+		}
+	}
+	_, err := s.db.ExecContext(ctx, s.bind(`
+		DELETE FROM meta
+		WHERE key = ?`), maintenancePendingKey)
+	return err
+}
+
+func (s *sqlStore) Capacity(ctx context.Context) (Capacity, error) {
+	var (
+		oldest, newest sqlTime
+		result         Capacity
+	)
+	err := s.queryRow(ctx, s.d.rows).Scan(&result.Rows)
+	if err != nil {
+		return Capacity{}, err
+	}
+	err = s.queryRow(ctx, `
+		SELECT MIN(occurred_at), MAX(occurred_at)
+		FROM events`).Scan(&oldest, &newest)
+	if err != nil {
+		return Capacity{}, err
+	}
+	if oldest.Valid {
+		result.OldestEventAt = &oldest.Time
+	}
+	if newest.Valid {
+		result.NewestEventAt = &newest.Time
+	}
+	if s.d.size != "" {
+		if err := s.queryRow(ctx, s.d.size).Scan(&result.DatabaseBytes); err != nil {
+			return Capacity{}, err
+		}
+	}
+	return result, nil
+}
+
+const maintenancePendingKey = "maintenance_pending"
+
+func (s *sqlStore) MaintenancePending(ctx context.Context) (bool, error) {
+	var value string
+	err := s.queryRow(
+		ctx,
+		`SELECT value FROM meta WHERE key = ?`,
+		maintenancePendingKey,
+	).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return value == "true", err
+}
+
+func (s *sqlStore) setMaintenancePending(
+	ctx context.Context,
+	tx *sql.Tx,
+	pending bool,
+) error {
+	_, err := tx.ExecContext(ctx, s.bind(`
+		INSERT INTO meta(key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`),
+		maintenancePendingKey, fmt.Sprintf("%t", pending))
+	return err
 }
 
 // sqlStore is the Store over a database/sql database. Queries are written

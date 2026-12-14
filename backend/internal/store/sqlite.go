@@ -13,6 +13,12 @@ var sqliteDialect = dialect{
 	like:  "LIKE",
 	epoch: "CAST(strftime('%s', occurred_at) AS INTEGER)",
 	time:  func(t time.Time) any { return formatTime(t) },
+	maintenance: []string{
+		`PRAGMA wal_checkpoint(TRUNCATE)`,
+		`VACUUM`,
+	},
+	size: `SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()`,
+	rows: `SELECT COUNT(*) FROM events`,
 }
 
 // OpenSQLite opens (and migrates) the SQLite database at path.
@@ -26,7 +32,10 @@ func OpenSQLite(path string) (Store, error) {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
 	db.SetMaxOpenConns(1) // SQLite is single-writer; keep things simple.
-	if err := migrateSQLite(db); err != nil {
+	if err := migrate(db, false, migration{
+		version: 1,
+		apply:   migrateSQLiteV1,
+	}); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -72,12 +81,12 @@ CREATE INDEX IF NOT EXISTS idx_events_reason ON events(reason);
 CREATE INDEX IF NOT EXISTS idx_events_provider ON events(provider);
 `
 
-func migrateSQLite(db *sql.DB) error {
-	if _, err := db.Exec(sqliteSchema); err != nil {
+func migrateSQLiteV1(tx *sql.Tx) error {
+	if _, err := tx.Exec(sqliteSchema); err != nil {
 		return err
 	}
 	existing := map[string]bool{}
-	rows, err := db.Query(`SELECT name FROM pragma_table_info('events')`)
+	rows, err := tx.Query(`SELECT name FROM pragma_table_info('events')`)
 	if err != nil {
 		return err
 	}
@@ -97,23 +106,23 @@ func migrateSQLite(db *sql.DB) error {
 		if existing[col] {
 			continue
 		}
-		if _, err := db.Exec(`ALTER TABLE events ADD COLUMN ` + col + ` TEXT`); err != nil {
+		if _, err := tx.Exec(`ALTER TABLE events ADD COLUMN ` + col + ` TEXT`); err != nil {
 			return fmt.Errorf("add column %s: %w", col, err)
 		}
 	}
-	if _, err := db.Exec(eventIndexes); err != nil {
+	if _, err := tx.Exec(eventIndexes); err != nil {
 		return err
 	}
 	// Earlier versions stored RFC 3339 times with a variable number of
 	// fractional digits, which don't sort as text.
-	_, err = db.Exec(`UPDATE events SET occurred_at = COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', occurred_at), occurred_at)
+	_, err = tx.Exec(`UPDATE events SET occurred_at = COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', occurred_at), occurred_at)
 		WHERE occurred_at NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'`)
 	if err != nil {
 		return err
 	}
 	// An Instance is its own instance, also for events recorded before the
 	// events API reported it.
-	_, err = db.Exec(`UPDATE events SET instance = resource_name
+	_, err = tx.Exec(`UPDATE events SET instance = resource_name
 		WHERE instance IS NULL AND resource_kind = 'Instance' AND event_name IS NOT NULL`)
 	return err
 }

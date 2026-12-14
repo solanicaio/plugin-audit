@@ -13,22 +13,32 @@ import (
 )
 
 type Runtime struct {
-	started       time.Time
-	driver        atomic.Value
-	storeReady    atomic.Bool
-	ingested      atomic.Uint64
-	ingestErrors  atomic.Uint64
-	reconnects    atomic.Uint64
-	cursorUpdates atomic.Uint64
-	requests      sync.Map
-	mu            sync.RWMutex
-	storeError    string
-	consumerState string
-	consumerError string
-	lastEventAt   time.Time
-	lastCursorAt  time.Time
-	probe         func() error
-	pool          func() PoolStats
+	started          time.Time
+	driver           atomic.Value
+	storeReady       atomic.Bool
+	ingested         atomic.Uint64
+	ingestErrors     atomic.Uint64
+	reconnects       atomic.Uint64
+	cursorUpdates    atomic.Uint64
+	retentionRuns    atomic.Uint64
+	retentionDeletes atomic.Uint64
+	retentionErrors  atomic.Uint64
+	capacityErrors   atomic.Uint64
+	requests         sync.Map
+	mu               sync.RWMutex
+	storeError       string
+	consumerState    string
+	consumerError    string
+	lastEventAt      time.Time
+	lastCursorAt     time.Time
+	probe            func() error
+	pool             func() PoolStats
+	capacityStats    CapacityStats
+	capacityAt       time.Time
+	schemaVersion    int
+	retentionCutoff  time.Time
+	lastRetention    time.Time
+	lastDeleted      int64
 }
 
 type PoolStats struct {
@@ -40,6 +50,13 @@ type PoolStats struct {
 	WaitDuration    time.Duration
 }
 
+type CapacityStats struct {
+	Rows          int64
+	DatabaseBytes int64
+	OldestEventAt *time.Time
+	NewestEventAt *time.Time
+}
+
 type requestMetric struct {
 	count  atomic.Uint64
 	errors atomic.Uint64
@@ -48,9 +65,10 @@ type requestMetric struct {
 
 type Snapshot struct {
 	Store struct {
-		Driver string `json:"driver"`
-		Ready  bool   `json:"ready"`
-		Error  string `json:"error,omitempty"`
+		Driver        string `json:"driver"`
+		Ready         bool   `json:"ready"`
+		SchemaVersion int    `json:"schemaVersion"`
+		Error         string `json:"error,omitempty"`
 	} `json:"store"`
 	Consumer struct {
 		State          string     `json:"state"`
@@ -62,6 +80,12 @@ type Snapshot struct {
 		EventsIngested uint64     `json:"eventsIngested"`
 		Reconnects     uint64     `json:"reconnects"`
 	} `json:"consumer"`
+	Retention struct {
+		LastRunAt *time.Time `json:"lastRunAt,omitempty"`
+		CutoffAt  *time.Time `json:"cutoffAt,omitempty"`
+		Deleted   int64      `json:"deleted"`
+		Errors    uint64     `json:"errors"`
+	} `json:"retention"`
 	Uptime string `json:"uptime"`
 }
 
@@ -96,6 +120,37 @@ func (r *Runtime) SetStoreReady(ready bool, message string) {
 	r.mu.Lock()
 	r.storeError = message
 	r.mu.Unlock()
+}
+
+func (r *Runtime) SetSchemaVersion(version int) {
+	r.mu.Lock()
+	r.schemaVersion = version
+	r.mu.Unlock()
+}
+
+func (r *Runtime) SetCapacity(stats CapacityStats, err error) {
+	r.mu.Lock()
+	if err == nil {
+		r.capacityStats = stats
+		r.capacityAt = time.Now().UTC()
+	}
+	r.mu.Unlock()
+	if err != nil {
+		r.capacityErrors.Add(1)
+	}
+}
+
+func (r *Runtime) RetentionCompleted(at, cutoff time.Time, deleted int64, err error) {
+	r.retentionRuns.Add(1)
+	r.retentionDeletes.Add(uint64(deleted))
+	r.mu.Lock()
+	r.lastRetention = at
+	r.retentionCutoff = cutoff
+	r.lastDeleted = deleted
+	r.mu.Unlock()
+	if err != nil {
+		r.retentionErrors.Add(1)
+	}
 }
 
 func (r *Runtime) CheckStore() (bool, string) {
@@ -155,12 +210,22 @@ func (r *Runtime) Snapshot() Snapshot {
 	out.Store.Ready = r.storeReady.Load()
 	r.mu.RLock()
 	out.Store.Error = r.storeError
+	out.Store.SchemaVersion = r.schemaVersion
 	out.Consumer.State = r.consumerState
 	out.Consumer.Error = r.consumerError
 	lastEvent, lastCursor := r.lastEventAt, r.lastCursorAt
+	lastRetention, retentionCutoff := r.lastRetention, r.retentionCutoff
+	out.Retention.Deleted = r.lastDeleted
 	r.mu.RUnlock()
 	out.Consumer.EventsIngested = r.ingested.Load()
 	out.Consumer.Reconnects = r.reconnects.Load()
+	out.Retention.Errors = r.retentionErrors.Load()
+	if !lastRetention.IsZero() {
+		out.Retention.LastRunAt = &lastRetention
+	}
+	if !retentionCutoff.IsZero() {
+		out.Retention.CutoffAt = &retentionCutoff
+	}
 	if !lastEvent.IsZero() {
 		out.Consumer.LastEventAt = &lastEvent
 		out.Consumer.LastEventAge = now.Sub(lastEvent).Round(time.Second).String()
@@ -250,6 +315,9 @@ func (r *Runtime) serveMetrics(w http.ResponseWriter, _ *http.Request) {
 		"# HELP plugin_audit_store_ready Whether the configured audit store is reachable.",
 		"# TYPE plugin_audit_store_ready gauge",
 		fmt.Sprintf("plugin_audit_store_ready %g", ready),
+		"# HELP plugin_audit_schema_version Current audit database schema version.",
+		"# TYPE plugin_audit_schema_version gauge",
+		fmt.Sprintf("plugin_audit_schema_version %d", snapshot.Store.SchemaVersion),
 		"# HELP plugin_audit_events_ingested_total Events inserted into the audit store.",
 		"# TYPE plugin_audit_events_ingested_total counter",
 		fmt.Sprintf("plugin_audit_events_ingested_total %d", r.ingested.Load()),
@@ -265,6 +333,22 @@ func (r *Runtime) serveMetrics(w http.ResponseWriter, _ *http.Request) {
 		"# HELP plugin_audit_consumer_state Current event consumer state.",
 		"# TYPE plugin_audit_consumer_state gauge",
 		fmt.Sprintf("plugin_audit_consumer_state{state=%q} 1", snapshot.Consumer.State),
+		"# HELP plugin_audit_retention_runs_total Retention cleanup runs.",
+		"# TYPE plugin_audit_retention_runs_total counter",
+		fmt.Sprintf("plugin_audit_retention_runs_total %d", r.retentionRuns.Load()),
+		"# HELP plugin_audit_retention_deleted_events_total Events deleted by retention.",
+		"# TYPE plugin_audit_retention_deleted_events_total counter",
+		fmt.Sprintf("plugin_audit_retention_deleted_events_total %d", r.retentionDeletes.Load()),
+		"# HELP plugin_audit_retention_errors_total Failed retention cleanup runs.",
+		"# TYPE plugin_audit_retention_errors_total counter",
+		fmt.Sprintf("plugin_audit_retention_errors_total %d", r.retentionErrors.Load()),
+	}
+	if snapshot.Retention.LastRunAt != nil {
+		lines = append(lines,
+			"# HELP plugin_audit_retention_last_run_timestamp_seconds Last retention cleanup time.",
+			"# TYPE plugin_audit_retention_last_run_timestamp_seconds gauge",
+			fmt.Sprintf("plugin_audit_retention_last_run_timestamp_seconds %d",
+				snapshot.Retention.LastRunAt.Unix()))
 	}
 	r.mu.RLock()
 	pool := r.pool
@@ -292,6 +376,32 @@ func (r *Runtime) serveMetrics(w http.ResponseWriter, _ *http.Request) {
 			fmt.Sprintf("plugin_audit_db_wait_duration_seconds_total %.9f", stats.WaitDuration.Seconds()),
 		)
 	}
+	r.mu.RLock()
+	capacity := r.capacityStats
+	capacityAt := r.capacityAt
+	r.mu.RUnlock()
+	if !capacityAt.IsZero() {
+		lines = append(lines,
+			"# HELP plugin_audit_events_stored_estimate Current audit event row count (exact for SQLite, PostgreSQL estimate).",
+			"# TYPE plugin_audit_events_stored_estimate gauge",
+			fmt.Sprintf("plugin_audit_events_stored_estimate %d", capacity.Rows),
+			"# HELP plugin_audit_database_bytes Current audit database size.",
+			"# TYPE plugin_audit_database_bytes gauge",
+			fmt.Sprintf("plugin_audit_database_bytes %d", capacity.DatabaseBytes),
+		)
+		if capacity.OldestEventAt != nil {
+			lines = append(lines,
+				"# HELP plugin_audit_oldest_event_timestamp_seconds Timestamp of the oldest retained event.",
+				"# TYPE plugin_audit_oldest_event_timestamp_seconds gauge",
+				fmt.Sprintf("plugin_audit_oldest_event_timestamp_seconds %d",
+					capacity.OldestEventAt.Unix()))
+		}
+	}
+	lines = append(lines,
+		"# HELP plugin_audit_capacity_errors_total Failed capacity metric reads.",
+		"# TYPE plugin_audit_capacity_errors_total counter",
+		fmt.Sprintf("plugin_audit_capacity_errors_total %d", r.capacityErrors.Load()),
+	)
 	if snapshot.Consumer.LastEventAt != nil {
 		lines = append(lines,
 			"# HELP plugin_audit_consumer_last_event_timestamp_seconds Timestamp of the latest ingested event.",

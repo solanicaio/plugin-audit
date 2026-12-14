@@ -82,6 +82,16 @@ spec:
               value: {{ .Values.storage.sqlite.path | quote }}
             - name: AUDIT_CLUSTER
               value: {{ .Values.plugin.cluster | quote }}
+            - name: AUDIT_RETENTION_ENABLED
+              value: {{ .Values.retention.enabled | quote }}
+            - name: AUDIT_RETENTION_MAX_AGE
+              value: {{ .Values.retention.maxAge | quote }}
+            - name: AUDIT_RETENTION_INTERVAL
+              value: {{ .Values.retention.interval | quote }}
+            - name: AUDIT_RETENTION_BATCH_SIZE
+              value: {{ .Values.retention.batchSize | quote }}
+            - name: AUDIT_RETENTION_MAX_DELETES_PER_RUN
+              value: {{ .Values.retention.maxDeletesPerRun | quote }}
             {{- with .Values.plugin.kinds }}
             - name: AUDIT_KINDS
               value: {{ join "," . | quote }}

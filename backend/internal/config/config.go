@@ -1,9 +1,12 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // Config holds runtime configuration sourced from environment variables and
@@ -51,10 +54,36 @@ type Config struct {
 	Namespaces string
 	Kinds      string
 	Reasons    string
+
+	RetentionEnabled          bool
+	RetentionMaxAge           time.Duration
+	RetentionInterval         time.Duration
+	RetentionBatchSize        int
+	RetentionMaxDeletesPerRun int64
 }
 
-func FromEnv() Config {
-	return Config{
+func FromEnv() (Config, error) {
+	enabled, err := parseBool("AUDIT_RETENTION_ENABLED", "false")
+	if err != nil {
+		return Config{}, err
+	}
+	maxAge, err := parseDuration("AUDIT_RETENTION_MAX_AGE", "2160h")
+	if err != nil {
+		return Config{}, err
+	}
+	interval, err := parseDuration("AUDIT_RETENTION_INTERVAL", "24h")
+	if err != nil {
+		return Config{}, err
+	}
+	batchSize, err := parsePositiveInt("AUDIT_RETENTION_BATCH_SIZE", "1000")
+	if err != nil {
+		return Config{}, err
+	}
+	maxDeletes, err := parsePositiveInt64("AUDIT_RETENTION_MAX_DELETES_PER_RUN", "100000")
+	if err != nil {
+		return Config{}, err
+	}
+	cfg := Config{
 		Port:             getenv("PORT", "8080"),
 		EverestAPIURL:    discoverEverestAPI(),
 		ServiceUser:      os.Getenv("EVEREST_SERVICE_USER"),
@@ -66,14 +95,26 @@ func FromEnv() Config {
 		RuntimeDeployment: os.Getenv(
 			"AUDIT_RUNTIME_DEPLOYMENT",
 		),
-		RuntimeContainer: getenv("AUDIT_RUNTIME_CONTAINER", "audit"),
-		RuntimeSecret:    getenv("AUDIT_RUNTIME_SECRET", "audit-postgres"),
-		RuntimeConfigMap: getenv("AUDIT_RUNTIME_CONFIG_MAP", "audit-storage"),
-		Cluster:          getenv("AUDIT_CLUSTER", "main"),
-		Namespaces:       os.Getenv("AUDIT_NAMESPACES"),
-		Kinds:            os.Getenv("AUDIT_KINDS"),
-		Reasons:          os.Getenv("AUDIT_REASONS"),
+		RuntimeContainer:          getenv("AUDIT_RUNTIME_CONTAINER", "audit"),
+		RuntimeSecret:             getenv("AUDIT_RUNTIME_SECRET", "audit-postgres"),
+		RuntimeConfigMap:          getenv("AUDIT_RUNTIME_CONFIG_MAP", "audit-storage"),
+		Cluster:                   getenv("AUDIT_CLUSTER", "main"),
+		Namespaces:                os.Getenv("AUDIT_NAMESPACES"),
+		Kinds:                     os.Getenv("AUDIT_KINDS"),
+		Reasons:                   os.Getenv("AUDIT_REASONS"),
+		RetentionEnabled:          enabled,
+		RetentionMaxAge:           maxAge,
+		RetentionInterval:         interval,
+		RetentionBatchSize:        batchSize,
+		RetentionMaxDeletesPerRun: maxDeletes,
 	}
+	if enabled && maxAge <= 0 {
+		return Config{}, errors.New("AUDIT_RETENTION_MAX_AGE must be positive when retention is enabled")
+	}
+	if interval <= 0 {
+		return Config{}, errors.New("AUDIT_RETENTION_INTERVAL must be positive")
+	}
+	return cfg, nil
 }
 
 func discoverEverestAPI() string {
@@ -93,4 +134,39 @@ func getenv(key, def string) string {
 		return v
 	}
 	return def
+}
+
+func parseBool(key, def string) (bool, error) {
+	raw := getenv(key, def)
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s must be true or false: %w", key, err)
+	}
+	return value, nil
+}
+
+func parseDuration(key, def string) (time.Duration, error) {
+	raw := getenv(key, def)
+	value, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a Go duration: %w", key, err)
+	}
+	return value, nil
+}
+
+func parsePositiveInt(key, def string) (int, error) {
+	value, err := parsePositiveInt64(key, def)
+	if err != nil {
+		return 0, err
+	}
+	return int(value), nil
+}
+
+func parsePositiveInt64(key, def string) (int64, error) {
+	raw := getenv(key, def)
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer", key)
+	}
+	return value, nil
 }

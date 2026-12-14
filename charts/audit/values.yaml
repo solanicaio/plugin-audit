@@ -115,6 +115,16 @@ storage:
 # Falls back to http://everest.everest-system.svc.cluster.local:8080.
 everestAPIURL: ""
 
+# Destructive cleanup is disabled by default. When enabled, rows older than
+# maxAge are deleted in bounded batches and database maintenance runs after
+# each non-empty cleanup.
+retention:
+  enabled: false
+  maxAge: 2160h # 90 days
+  interval: 24h
+  batchSize: 1000
+  maxDeletesPerRun: 100000
+
 resources:
   limits:
     cpu: 500m
