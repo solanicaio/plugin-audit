@@ -53,8 +53,8 @@ Three plugin modes are enabled per spec 003 §10.4:
 ### Install from a release
 
 ```bash
-helm install audit oci://ghcr.io/openeverest/charts/audit \
-  --version 0.1.0 \
+helm install audit oci://ghcr.io/solanicaio/charts/audit \
+  --version 0.2.0 \
   --namespace everest-system
 ```
 
@@ -86,7 +86,7 @@ By default events are stored in SQLite on a PVC. To keep them in an existing Pos
 kubectl -n everest-system create secret generic audit-db \
   --from-literal=uri='postgres://audit:<password>@pg.example:5432/audit?sslmode=require'
 
-helm install audit oci://ghcr.io/openeverest/charts/audit \
+helm install audit oci://ghcr.io/solanicaio/charts/audit \
   --namespace everest-system \
   --set storage.driver=postgres \
   --set storage.postgres.uriSecretName=audit-db
