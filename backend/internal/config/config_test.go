@@ -17,6 +17,7 @@ func TestRetentionConfigDefaultsToDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if cfg.RetentionEnabled {
 		t.Fatal("retention is enabled by default")
 	}
@@ -25,6 +26,18 @@ func TestRetentionConfigDefaultsToDisabled(t *testing.T) {
 		cfg.RetentionBatchSize != 1000 ||
 		cfg.RetentionMaxDeletesPerRun != 100000 {
 		t.Fatalf("unexpected retention defaults: %+v", cfg)
+	}
+}
+
+func TestServiceTokenPathDefaultsToProjectedToken(t *testing.T) {
+	t.Setenv("EVEREST_TOKEN_PATH", "")
+
+	cfg, err := FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ServiceTokenPath != "/var/run/secrets/everest/token" {
+		t.Fatalf("ServiceTokenPath = %q", cfg.ServiceTokenPath)
 	}
 }
 

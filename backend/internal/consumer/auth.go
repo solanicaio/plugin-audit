@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -16,24 +19,38 @@ import (
 // tokenRenewMargin renews the access token this long before it expires.
 const tokenRenewMargin = time.Minute
 
-// tokenSource logs in to the OpenEverest API with POST /v1/auth/token.
+const (
+	tokenExchangeGrant  = "urn:ietf:params:oauth:grant-type:token-exchange"
+	jwtSubjectTokenType = "urn:ietf:params:oauth:token-type:jwt"
+)
+
+// tokenSource returns the token the daemon calls the OpenEverest API with.
 //
-// It uses the password grant once and then renews the access token with the
+// It exchanges the pod-bound ServiceAccount token at tokenFile for a
+// short-lived plugin workload token. The projected token is re-read on every
+// call, so Kubernetes rotation and replacement are picked up immediately.
+// Hosts without workload token exchange can use the legacy password grant.
+//
+// The login uses the password grant once and then renews the access token with the
 // refresh token, which the server rotates on every use. Each password grant is
 // recorded as a LoginSucceeded event, so logging in again on every renewal
 // would fill the audit log with the daemon's own logins and hit the login rate
 // limit. The password grant is only repeated when the refresh fails.
 type tokenSource struct {
-	apiURL   string
-	user     string
-	password string
-	http     *http.Client
-	now      func() time.Time
+	tokenFile string
+	apiURL    string
+	user      string
+	password  string
+	http      *http.Client
+	now       func() time.Time
 
-	mu           sync.Mutex
-	accessToken  string
-	expiry       time.Time
-	refreshToken string
+	mu            sync.Mutex
+	accessToken   string
+	expiry        time.Time
+	refreshToken  string
+	accessSource  string
+	subjectToken  string
+	rejectedToken string
 }
 
 type tokenResponse struct {
@@ -42,16 +59,52 @@ type tokenResponse struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
+type tokenRequestError struct {
+	grant  string
+	status int
+	body   string
+}
+
+func (e *tokenRequestError) Error() string {
+	return fmt.Sprintf("%s grant: HTTP %d: %s", e.grant, e.status, e.body)
+}
+
 // Token returns a valid access token.
 func (s *tokenSource) Token(ctx context.Context) (string, error) {
-	if s.user == "" || s.password == "" {
-		return "", fmt.Errorf("EVEREST_SERVICE_USER and EVEREST_SERVICE_PASSWORD must be set")
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.accessToken != "" && s.now().Before(s.expiry.Add(-tokenRenewMargin)) {
+	subjectToken, err := s.readSubjectToken()
+	if err != nil {
+		return "", err
+	}
+	if subjectToken != "" && subjectToken != s.rejectedToken &&
+		(s.accessSource != "workload" || s.subjectToken != subjectToken ||
+			!s.accessTokenValid()) {
+		err := s.request(ctx, map[string]string{
+			"grant_type":         tokenExchangeGrant,
+			"subject_token":      subjectToken,
+			"subject_token_type": jwtSubjectTokenType,
+		})
+		if err == nil {
+			s.accessSource = "workload"
+			s.subjectToken = subjectToken
+			s.refreshToken = ""
+			return s.accessToken, nil
+		}
+		var requestErr *tokenRequestError
+		if !errors.As(err, &requestErr) || requestErr.status != http.StatusBadRequest {
+			return "", fmt.Errorf("exchange the projected ServiceAccount token: %w", err)
+		}
+		s.rejectedToken = subjectToken
+		log.Printf("level=warn component=auth action=workload_exchange_unavailable reason=%q", err)
+	}
+
+	if s.accessTokenValid() {
 		return s.accessToken, nil
+	}
+	if s.user == "" || s.password == "" {
+		return "", fmt.Errorf("no usable plugin workload token at %s, and EVEREST_SERVICE_USER and EVEREST_SERVICE_PASSWORD are not set", s.tokenFile)
 	}
 	if s.refreshToken != "" {
 		err := s.request(ctx, map[string]string{
@@ -71,8 +124,27 @@ func (s *tokenSource) Token(ctx context.Context) (string, error) {
 	}); err != nil {
 		return "", err
 	}
+	s.accessSource = "password"
 	log.Printf("level=info component=auth action=login user=%q", s.user)
 	return s.accessToken, nil
+}
+
+func (s *tokenSource) accessTokenValid() bool {
+	return s.accessToken != "" && s.now().Before(s.expiry.Add(-tokenRenewMargin))
+}
+
+func (s *tokenSource) readSubjectToken() (string, error) {
+	if s.tokenFile == "" {
+		return "", nil
+	}
+	raw, err := os.ReadFile(s.tokenFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the projected ServiceAccount token: %w", err)
+	}
+	return strings.TrimSpace(string(raw)), nil
 }
 
 // Invalidate drops the access token, e.g. after the API rejected it, so the
@@ -81,6 +153,7 @@ func (s *tokenSource) Invalidate() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.accessToken = ""
+	s.accessSource = ""
 }
 
 func (s *tokenSource) request(ctx context.Context, body map[string]string) error {
@@ -100,7 +173,11 @@ func (s *tokenSource) request(ctx context.Context, body map[string]string) error
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("%s grant: HTTP %d: %s", body["grant_type"], resp.StatusCode, strings.TrimSpace(string(msg)))
+		return &tokenRequestError{
+			grant:  body["grant_type"],
+			status: resp.StatusCode,
+			body:   strings.TrimSpace(string(msg)),
+		}
 	}
 	var tok tokenResponse
 	if err := json.NewDecoder(resp.Body).Decode(&tok); err != nil {

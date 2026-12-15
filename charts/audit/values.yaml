@@ -13,16 +13,22 @@ fullnameOverride: ""
 service:
   port: 8080
 
-# Credentials of the OpenEverest user the daemon reads the events as. The host
-# doesn't issue plugin service tokens yet (spec 003 §10.4), so the daemon logs
-# in with POST /v1/auth/token: once with the password, then with the refresh
-# token. Create a Secret with keys "username" and "password", then reference its
-# name here.
+# The chart projects a pod-bound ServiceAccount token for the Plugin workload
+# identity (spec 003 §10.4). Its audience must match WORKLOAD_TOKEN_AUDIENCE on
+# the OpenEverest server. The default is openeverest-workload:<release
+# namespace>; override it when OpenEverest is installed in another namespace or
+# the server has a custom audience.
 #
-# The events API only returns the events the user may read: read-events on the
-# objects they are about, and read on platform-events for logins and logouts.
-# The admin role covers both. A dedicated read-only role, in the everest-rbac
-# ConfigMap:
+# OpenEverest exchanges that token for a short-lived workload JWT. The Plugin
+# declares read-events on the objects whose events are recorded and read on
+# platform-events. The latter also requires this exact direct policy grant to
+# record logins and logouts:
+#
+#   p, plugin:main/plugin-audit, platform-events, read, *
+#
+# On a host without workload token exchange, the daemon can log in as a user
+# instead. Create a Secret with "username" and "password" keys and reference it
+# here. That user needs the following policy:
 #
 #   p, role:auditor, instances, read-events, */*/*
 #   p, role:auditor, backups, read-events, */*/*
@@ -37,6 +43,7 @@ service:
 #   p, role:auditor, platform-events, read, *
 #   g, <username>, role:auditor
 auth:
+  workloadTokenAudience: ""
   credentialsSecretName: ""
 
 plugin:
