@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -246,5 +247,124 @@ func TestRecordsInstanceAndProvider(t *testing.T) {
 	want := map[string][2]string{"b1": {"db1", "percona-server-mysql"}, "i1": {"db1", ""}}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestTokenSourceExchangesAndRenewsProjectedToken(t *testing.T) {
+	var requests []map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		requests = append(requests, body)
+		fmt.Fprintf(w, `{"access_token":"workload-token-%d","expires_in":120}`, len(requests))
+	}))
+	defer srv.Close()
+
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("subject-1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	ts := &tokenSource{
+		tokenFile: tokenFile,
+		apiURL:    srv.URL,
+		http:      srv.Client(),
+		now:       func() time.Time { return now },
+	}
+	ctx := context.Background()
+
+	if got, err := ts.Token(ctx); err != nil || got != "workload-token-1" {
+		t.Fatalf("Token() = %q, %v; want workload-token-1", got, err)
+	}
+	if err := os.WriteFile(tokenFile, []byte("subject-2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ts.Token(ctx); err != nil || got != "workload-token-2" {
+		t.Fatalf("Token() = %q, %v; want workload-token-2", got, err)
+	}
+	now = now.Add(61 * time.Second)
+	if got, err := ts.Token(ctx); err != nil || got != "workload-token-3" {
+		t.Fatalf("Token() = %q, %v; want workload-token-3", got, err)
+	}
+	if len(requests) != 3 {
+		t.Fatalf("token requests = %d, want 3", len(requests))
+	}
+	for i, wantSubject := range []string{"subject-1", "subject-2", "subject-2"} {
+		req := requests[i]
+		if req["grant_type"] != tokenExchangeGrant ||
+			req["subject_token_type"] != jwtSubjectTokenType ||
+			req["subject_token"] != wantSubject {
+			t.Errorf("request %d = %#v", i, req)
+		}
+	}
+}
+
+func TestTokenSourceFallsBackOnlyWhenWorkloadGrantIsUnavailable(t *testing.T) {
+	grants := []string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		grants = append(grants, body["grant_type"])
+		if body["grant_type"] == tokenExchangeGrant {
+			http.Error(w, "unsupported subject_token_type", http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, `{"access_token":"user-token","expires_in":900,"refresh_token":"rt1"}`)
+	}))
+	defer srv.Close()
+
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("projected-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ts := &tokenSource{
+		tokenFile: tokenFile,
+		apiURL:    srv.URL,
+		user:      "audit",
+		password:  "secret",
+		http:      srv.Client(),
+		now:       time.Now,
+	}
+	for range 2 {
+		if got, err := ts.Token(context.Background()); err != nil || got != "user-token" {
+			t.Fatalf("Token() = %q, %v; want user-token", got, err)
+		}
+	}
+	if got := strings.Join(grants, ","); got != tokenExchangeGrant+",password" {
+		t.Errorf("grants %s", got)
+	}
+}
+
+func TestTokenSourceDoesNotFallbackAfterWorkloadRejection(t *testing.T) {
+	passwordGrants := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["grant_type"] == "password" {
+			passwordGrants++
+		}
+		http.Error(w, "invalid workload token", http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("projected-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ts := &tokenSource{
+		tokenFile: tokenFile,
+		apiURL:    srv.URL,
+		user:      "audit",
+		password:  "secret",
+		http:      srv.Client(),
+		now:       time.Now,
+	}
+	if _, err := ts.Token(context.Background()); err == nil {
+		t.Fatal("Token() succeeded after workload rejection")
+	}
+	if passwordGrants != 0 {
+		t.Errorf("password grants = %d, want 0", passwordGrants)
 	}
 }

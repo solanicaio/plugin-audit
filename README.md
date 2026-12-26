@@ -50,11 +50,16 @@ Three plugin modes are enabled per spec 003 §10.4:
 
 ## Quick start
 
+### Requirements
+
+Charts newer than 0.2.1 need an OpenEverest release newer than 2.0.0-alpha.2:
+they set `spec.access.workload`, which older Plugin CRDs don't have. For older
+releases, see [OpenEverest 2.0.0-alpha.2 and earlier](#openeverest-200-alpha2-and-earlier).
+
 ### Install from a release
 
 ```bash
 helm install audit oci://ghcr.io/solanicaio/charts/audit \
-  --version 0.2.0 \
   --namespace everest-system
 ```
 
@@ -77,6 +82,33 @@ helm install audit charts/audit \
 ```
 
 The Plugin CR is created automatically; the OpenEverest controller will register the route and sidebar item at `/audit`.
+
+### Authentication
+
+The chart gives the daemon a Kubernetes ServiceAccount and projects a
+short-lived, pod-bound token for the OpenEverest workload-token audience. The
+Plugin CR declares the ServiceAccount and the permissions the daemon needs.
+The daemon exchanges the projected token for an OpenEverest workload JWT and
+repeats that exchange before the JWT expires or the projected token rotates.
+
+The projected token audience must match the OpenEverest server's
+`WORKLOAD_TOKEN_AUDIENCE`. It defaults to
+`openeverest-workload:<release-namespace>`; set
+`auth.workloadTokenAudience` when the server uses another value. Recording
+login and logout events also requires the exact policy grant
+`p, plugin:main/plugin-audit, platform-events, read, *`.
+
+No OpenEverest user or credentials Secret is needed.
+
+#### OpenEverest 2.0.0-alpha.2 and earlier
+
+Use chart 0.2.1 on 2.0.0-alpha.2 and chart 0.2.0 on 2.0.0-alpha.1. These charts
+read events as an OpenEverest user: create a Secret with `username` and
+`password` keys, and add `--version <chart-version>` and
+`--set auth.credentialsSecretName=<secret-name>` to the install command. Chart
+0.2.0 also needs `--set image.repository=ghcr.io/solanicaio/plugin-audit`. The
+policy that user needs is in
+[`values.yaml`](https://github.com/solanicaio/plugin-audit/blob/v0.2.1/charts/audit/values.yaml).
 
 ### Store events in PostgreSQL
 
@@ -129,6 +161,8 @@ Key Helm values (see [`charts/audit/values.yaml`](charts/audit/values.yaml) for 
 | `retention.batchSize` | `1000` | Rows deleted per batch |
 | `retention.maxDeletesPerRun` | `100000` | Safety bound for one cleanup run |
 | `everestAPIURL` | `""` | Override Everest API URL; auto-discovered when empty |
+| `auth.workloadTokenAudience` | release namespace | OpenEverest workload-token audience; override when the server uses a custom audience |
+| `auth.credentialsSecretName` | `""` | Secret with `username` and `password`, used only on hosts without workload token exchange |
 | `resources` | small | CPU/memory requests & limits |
 
 Environment variables (also configurable directly on the Deployment):
@@ -142,12 +176,13 @@ Environment variables (also configurable directly on the Deployment):
 | `AUDIT_EVENT_TYPES` | (chart-driven) | CSV of event types |
 | `AUDIT_NAMESPACES` | (chart-driven) | CSV of namespaces |
 | `EVEREST_API_URL` | auto | Override Everest API URL |
-| `EVEREST_TOKEN_PATH` | `/var/run/secrets/everest/token` | Mounted plugin service token |
+| `EVEREST_TOKEN_PATH` | `/var/run/secrets/everest/token` | Projected pod-bound ServiceAccount token |
 | `AUDIT_RETENTION_ENABLED` | `false` | Enable destructive age-based retention |
 | `AUDIT_RETENTION_MAX_AGE` | `2160h` | Retention cutoff age |
 | `AUDIT_RETENTION_INTERVAL` | `24h` | Retention run interval |
 | `AUDIT_RETENTION_BATCH_SIZE` | `1000` | Rows deleted per batch |
 | `AUDIT_RETENTION_MAX_DELETES_PER_RUN` | `100000` | Maximum rows deleted per run |
+| `EVEREST_SERVICE_USER`, `EVEREST_SERVICE_PASSWORD` | — | Fallback login on hosts without workload token exchange |
 
 The chart creates a ServiceAccount that may read Secrets in the release
 namespace, persist the runtime storage ConfigMap and generated PostgreSQL
