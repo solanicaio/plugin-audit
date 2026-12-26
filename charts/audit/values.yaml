@@ -26,6 +26,9 @@ service:
 #
 #   p, plugin:main/plugin-audit, platform-events, read, *
 #
+# This needs an OpenEverest release newer than 2.0.0-alpha.2. On older releases
+# use chart 0.2.1 or earlier, see the README.
+#
 # On a host without workload token exchange, the daemon can log in as a user
 # instead. Create a Secret with "username" and "password" keys and reference it
 # here. That user needs the following policy:

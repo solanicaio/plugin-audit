@@ -50,12 +50,18 @@ Three plugin modes are enabled per spec 003 §10.4:
 
 ## Quick start
 
+### Requirements
+
+Charts newer than 0.2.1 need an OpenEverest release newer than 2.0.0-alpha.2:
+they set `spec.access.workload`, which older Plugin CRDs don't have. For older
+releases, see [OpenEverest 2.0.0-alpha.2 and earlier](#openeverest-200-alpha2-and-earlier).
+
 ### Install from a release
 
 ```bash
-helm install audit oci://ghcr.io/openeverest/charts/audit \
-  --version 0.1.0 \
-  --namespace everest-system
+helm install audit oci://ghcr.io/solanicaio/charts/audit \
+  --namespace everest-system \
+  --set image.repository=ghcr.io/solanicaio/plugin-audit
 ```
 
 ### Install from source
@@ -93,10 +99,16 @@ The projected token audience must match the OpenEverest server's
 login and logout events also requires the exact policy grant
 `p, plugin:main/plugin-audit, platform-events, read, *`.
 
-Hosts without workload token exchange can use a legacy OpenEverest user. Create
-a Secret with `username` and `password` keys and set
-`auth.credentialsSecretName`; see [`values.yaml`](charts/audit/values.yaml) for
-the required policy.
+No OpenEverest user or credentials Secret is needed.
+
+#### OpenEverest 2.0.0-alpha.2 and earlier
+
+Use chart 0.2.1 on 2.0.0-alpha.2 and chart 0.2.0 on 2.0.0-alpha.1. These charts
+read events as an OpenEverest user: create a Secret with `username` and
+`password` keys, and add `--version <chart-version>` and
+`--set auth.credentialsSecretName=<secret-name>` to the install command. The
+policy that user needs is in
+[`values.yaml`](https://github.com/solanicaio/plugin-audit/blob/v0.2.1/charts/audit/values.yaml).
 
 ### Store events in PostgreSQL
 
@@ -106,8 +118,9 @@ By default events are stored in SQLite on a PVC. To keep them in an existing Pos
 kubectl -n everest-system create secret generic audit-db \
   --from-literal=uri='postgres://audit:<password>@pg.example:5432/audit?sslmode=require'
 
-helm install audit oci://ghcr.io/openeverest/charts/audit \
+helm install audit oci://ghcr.io/solanicaio/charts/audit \
   --namespace everest-system \
+  --set image.repository=ghcr.io/solanicaio/plugin-audit \
   --set storage.driver=postgres \
   --set storage.postgres.uriSecretName=audit-db
 ```
