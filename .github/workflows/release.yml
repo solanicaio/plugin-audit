@@ -52,6 +52,7 @@ jobs:
         run: |
           sed -i "s/^version: .*/version: ${{ steps.ver.outputs.version }}/" charts/audit/Chart.yaml
           sed -i "s/^appVersion: .*/appVersion: \"${{ steps.ver.outputs.version }}\"/" charts/audit/Chart.yaml
+          sed -i "s|^  repository: .*|  repository: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}|" charts/audit/values.yaml
           helm package charts/audit -d /tmp
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ${{ env.REGISTRY }} -u ${{ github.actor }} --password-stdin
           helm push /tmp/audit-${{ steps.ver.outputs.version }}.tgz oci://${{ env.REGISTRY }}/${{ github.repository_owner }}/charts

@@ -60,8 +60,7 @@ releases, see [OpenEverest 2.0.0-alpha.2 and earlier](#openeverest-200-alpha2-an
 
 ```bash
 helm install audit oci://ghcr.io/solanicaio/charts/audit \
-  --namespace everest-system \
-  --set image.repository=ghcr.io/solanicaio/plugin-audit
+  --namespace everest-system
 ```
 
 ### Install from source
@@ -106,7 +105,8 @@ No OpenEverest user or credentials Secret is needed.
 Use chart 0.2.1 on 2.0.0-alpha.2 and chart 0.2.0 on 2.0.0-alpha.1. These charts
 read events as an OpenEverest user: create a Secret with `username` and
 `password` keys, and add `--version <chart-version>` and
-`--set auth.credentialsSecretName=<secret-name>` to the install command. The
+`--set auth.credentialsSecretName=<secret-name>` to the install command. Chart
+0.2.0 also needs `--set image.repository=ghcr.io/solanicaio/plugin-audit`. The
 policy that user needs is in
 [`values.yaml`](https://github.com/solanicaio/plugin-audit/blob/v0.2.1/charts/audit/values.yaml).
 
@@ -120,7 +120,6 @@ kubectl -n everest-system create secret generic audit-db \
 
 helm install audit oci://ghcr.io/solanicaio/charts/audit \
   --namespace everest-system \
-  --set image.repository=ghcr.io/solanicaio/plugin-audit \
   --set storage.driver=postgres \
   --set storage.postgres.uriSecretName=audit-db
 ```
