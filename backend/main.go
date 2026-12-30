@@ -51,7 +51,7 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	runtimeSettings, settingsErr := settings.NewInCluster(cfg, nil)
+	runtimeSettings, settingsErr := settings.NewInCluster(cfg)
 	var startupStoreErr error
 	if settingsErr != nil {
 		log.Printf("level=warn component=settings state=unavailable error=%q", settingsErr)
@@ -143,9 +143,6 @@ func main() {
 		}
 	} else {
 		observer.Consumer("unavailable", storeErr.Error())
-	}
-	if runtimeSettings != nil {
-		runtimeSettings.SetServiceToken(cons.Token)
 	}
 
 	mux := http.NewServeMux()
