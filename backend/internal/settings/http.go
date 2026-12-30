@@ -6,9 +6,9 @@ import (
 	"io"
 	"log"
 	"net/http"
-)
 
-const delegatedUserHeader = "X-Everest-User"
+	"github.com/openeverest/plugin-audit/backend/internal/core"
+)
 
 type Handler struct {
 	service *Service
@@ -29,7 +29,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		writeSettingsError(w, http.StatusServiceUnavailable, h.err)
 		return
 	}
-	state, err := h.service.Get(r.Context(), r.Header.Get(delegatedUserHeader))
+	state, err := h.service.Get(r.Context(), core.UserToken(r))
 	if err != nil {
 		writeSettingsFailure(w, err)
 		return
@@ -49,7 +49,7 @@ func (h *Handler) save(w http.ResponseWriter, r *http.Request) {
 		writeSettingsError(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := h.service.Save(r.Context(), r.Header.Get(delegatedUserHeader), request); err != nil {
+	if err := h.service.Save(r.Context(), core.UserToken(r), request); err != nil {
 		writeSettingsFailure(w, err)
 		return
 	}

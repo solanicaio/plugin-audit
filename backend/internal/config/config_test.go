@@ -6,7 +6,15 @@ import (
 	"time"
 )
 
+// setCoreNamespace gives FromEnv a core namespace, as the chart does with
+// POD_NAMESPACE.
+func setCoreNamespace(t *testing.T) {
+	t.Helper()
+	t.Setenv("POD_NAMESPACE", "openeverest-system")
+}
+
 func TestRetentionConfigDefaultsToDisabled(t *testing.T) {
+	setCoreNamespace(t)
 	t.Setenv("AUDIT_RETENTION_ENABLED", "")
 	t.Setenv("AUDIT_RETENTION_MAX_AGE", "")
 	t.Setenv("AUDIT_RETENTION_INTERVAL", "")
@@ -30,14 +38,39 @@ func TestRetentionConfigDefaultsToDisabled(t *testing.T) {
 }
 
 func TestServiceTokenPathDefaultsToProjectedToken(t *testing.T) {
-	t.Setenv("EVEREST_TOKEN_PATH", "")
+	setCoreNamespace(t)
+	t.Setenv("AUDIT_WORKLOAD_TOKEN_PATH", "")
 
 	cfg, err := FromEnv()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.ServiceTokenPath != "/var/run/secrets/everest/token" {
+	if cfg.ServiceTokenPath != "/var/run/secrets/openeverest/token" {
 		t.Fatalf("ServiceTokenPath = %q", cfg.ServiceTokenPath)
+	}
+}
+
+func TestCoreFromEnv(t *testing.T) {
+	setCoreNamespace(t)
+	t.Setenv("OPENEVEREST_URL", "")
+	t.Setenv("OPENEVEREST_NAMESPACE", "everest-system")
+
+	cfg, err := FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Core.URL != "http://openeverest-server.everest-system.svc:8080" || cfg.Core.Namespace != "everest-system" {
+		t.Fatalf("Core = %+v", cfg.Core)
+	}
+}
+
+func TestFromEnvFailsWithoutCoreNamespace(t *testing.T) {
+	t.Setenv("OPENEVEREST_NAMESPACE", "")
+	t.Setenv("POD_NAMESPACE", "")
+
+	_, err := FromEnv()
+	if err == nil || !strings.Contains(err.Error(), "OPENEVEREST_NAMESPACE") || !strings.Contains(err.Error(), "POD_NAMESPACE") {
+		t.Fatalf("FromEnv error = %v, want one naming OPENEVEREST_NAMESPACE and POD_NAMESPACE", err)
 	}
 }
 
@@ -71,6 +104,7 @@ func TestRetentionConfigRejectsUnsafeOrInvalidValues(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			setCoreNamespace(t)
 			t.Setenv("AUDIT_RETENTION_MAX_AGE", "1h")
 			t.Setenv("AUDIT_RETENTION_INTERVAL", "1h")
 			t.Setenv("AUDIT_RETENTION_BATCH_SIZE", "10")

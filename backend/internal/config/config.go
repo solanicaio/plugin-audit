@@ -5,8 +5,9 @@ import (
 	"fmt"
 	"os"
 	"strconv"
-	"strings"
 	"time"
+
+	"github.com/openeverest/plugin-audit/backend/internal/core"
 )
 
 // Config holds runtime configuration sourced from environment variables and
@@ -15,16 +16,17 @@ type Config struct {
 	// Port is the HTTP port the backend listens on.
 	Port string
 
-	// EverestAPIURL is the base URL of the OpenEverest API (e.g.
-	// http://everest.everest-system.svc.cluster.local:8080).
-	EverestAPIURL string
+	// Core is where OpenEverest is: its API server's URL (e.g.
+	// http://openeverest-server.openeverest-system.svc:8080) and namespace.
+	Core core.Location
 
 	// ServiceTokenPath is where the chart projects the pod-bound ServiceAccount
 	// token used to obtain a plugin workload token (spec 003 §10.4).
 	ServiceTokenPath string
 
 	// ServiceUser and ServicePassword are the credentials of an OpenEverest
-	// user the daemon logs in as on hosts without workload token exchange.
+	// user the daemon logs in as on hosts without workload token exchange
+	// (OPENEVEREST_USERNAME and OPENEVEREST_PASSWORD).
 	ServiceUser     string
 	ServicePassword string
 
@@ -86,12 +88,16 @@ func FromEnv() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	loc, err := core.Locate(os.Getenv)
+	if err != nil {
+		return Config{}, err
+	}
 	cfg := Config{
 		Port:             getenv("PORT", "8080"),
-		EverestAPIURL:    discoverEverestAPI(),
-		ServiceTokenPath: getenv("EVEREST_TOKEN_PATH", "/var/run/secrets/everest/token"),
-		ServiceUser:      os.Getenv("EVEREST_SERVICE_USER"),
-		ServicePassword:  os.Getenv("EVEREST_SERVICE_PASSWORD"),
+		Core:             loc,
+		ServiceTokenPath: getenv("AUDIT_WORKLOAD_TOKEN_PATH", DefaultWorkloadTokenPath),
+		ServiceUser:      os.Getenv("OPENEVEREST_USERNAME"),
+		ServicePassword:  os.Getenv("OPENEVEREST_PASSWORD"),
 		DBDriver:         getenv("AUDIT_DB_DRIVER", "sqlite"),
 		DBPath:           getenv("AUDIT_DB_PATH", "/data/audit.db"),
 		DBURI:            os.Getenv("AUDIT_DB_URI"),
@@ -121,17 +127,9 @@ func FromEnv() (Config, error) {
 	return cfg, nil
 }
 
-func discoverEverestAPI() string {
-	if v := os.Getenv("EVEREST_API_URL"); v != "" {
-		return strings.TrimRight(v, "/")
-	}
-	host := os.Getenv("EVEREST_SERVICE_HOST")
-	port := os.Getenv("EVEREST_SERVICE_PORT")
-	if host != "" && port != "" {
-		return fmt.Sprintf("http://%s:%s", host, port)
-	}
-	return "http://everest.everest-system.svc.cluster.local:8080"
-}
+// DefaultWorkloadTokenPath is where the chart projects the pod-bound
+// ServiceAccount token, unless AUDIT_WORKLOAD_TOKEN_PATH says otherwise.
+const DefaultWorkloadTokenPath = "/var/run/secrets/openeverest/token"
 
 func getenv(key, def string) string {
 	if v := os.Getenv(key); v != "" {

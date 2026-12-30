@@ -16,13 +16,14 @@ import (
 	"time"
 
 	"github.com/openeverest/plugin-audit/backend/internal/config"
+	"github.com/openeverest/plugin-audit/backend/internal/core"
 	"github.com/openeverest/plugin-audit/backend/internal/store"
 )
 
 func lifecycleEventJSON(name, cursor string) string {
 	return fmt.Sprintf(`{"name":%q,"cursor":%q,"occurredAt":"2026-11-18T10:00:00Z","type":"instance.created",`+
 		`"reason":"Created","severity":"Normal","cluster":"main","namespace":"dbs",`+
-		`"object":{"apiVersion":"core.openeverest.io/v1alpha1","kind":"Instance","name":"db1","uid":"u1"},`+
+		`"object":{"apiVersion":"core.openeverest.io/v1","kind":"Instance","name":"db1","uid":"u1"},`+
 		`"actor":{"type":"user","id":"admin"}}`, name, cursor)
 }
 
@@ -75,7 +76,7 @@ func newTestConsumer(t *testing.T, api *fakeAPI) (*Consumer, store.Store) {
 	}
 	t.Cleanup(func() { st.Close() })
 	c := New(config.Config{
-		EverestAPIURL:   srv.URL,
+		Core:            core.Location{URL: srv.URL, URLFrom: core.URLEnv},
 		ServiceUser:     "audit",
 		ServicePassword: "secret",
 		Cluster:         "main",
@@ -356,13 +357,20 @@ func TestTokenSourceDoesNotFallbackAfterWorkloadRejection(t *testing.T) {
 	ts := &tokenSource{
 		tokenFile: tokenFile,
 		apiURL:    srv.URL,
+		core:      core.Location{URL: srv.URL, Namespace: "everest-system", NamespaceFrom: core.NamespaceEnv},
 		user:      "audit",
 		password:  "secret",
 		http:      srv.Client(),
 		now:       time.Now,
 	}
-	if _, err := ts.Token(context.Background()); err == nil {
+	_, err := ts.Token(context.Background())
+	if err == nil {
 		t.Fatal("Token() succeeded after workload rejection")
+	}
+	// A 401 says which audience the token should be projected with.
+	if !strings.Contains(err.Error(), "openeverest-workload:everest-system") ||
+		!strings.Contains(err.Error(), "openeverest.namespace") {
+		t.Errorf("Token() error = %q, want the audience hint", err)
 	}
 	if passwordGrants != 0 {
 		t.Errorf("password grants = %d, want 0", passwordGrants)

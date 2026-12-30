@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/openeverest/plugin-audit/backend/internal/core"
 )
 
 // tokenRenewMargin renews the access token this long before it expires.
@@ -39,10 +41,12 @@ const (
 type tokenSource struct {
 	tokenFile string
 	apiURL    string
-	user      string
-	password  string
-	http      *http.Client
-	now       func() time.Time
+	// core is where apiURL came from, for the hints in errors.
+	core     core.Location
+	user     string
+	password string
+	http     *http.Client
+	now      func() time.Time
 
 	mu            sync.Mutex
 	accessToken   string
@@ -93,6 +97,9 @@ func (s *tokenSource) Token(ctx context.Context) (string, error) {
 			return s.accessToken, nil
 		}
 		var requestErr *tokenRequestError
+		if errors.As(err, &requestErr) && requestErr.status == http.StatusUnauthorized && s.core.Namespace != "" {
+			return "", fmt.Errorf("exchange the projected ServiceAccount token: %w; %s", err, s.core.AudienceHint())
+		}
 		if !errors.As(err, &requestErr) || requestErr.status != http.StatusBadRequest {
 			return "", fmt.Errorf("exchange the projected ServiceAccount token: %w", err)
 		}
@@ -104,7 +111,7 @@ func (s *tokenSource) Token(ctx context.Context) (string, error) {
 		return s.accessToken, nil
 	}
 	if s.user == "" || s.password == "" {
-		return "", fmt.Errorf("no usable plugin workload token at %s, and EVEREST_SERVICE_USER and EVEREST_SERVICE_PASSWORD are not set", s.tokenFile)
+		return "", fmt.Errorf("no usable plugin workload token at %s, and OPENEVEREST_USERNAME and OPENEVEREST_PASSWORD are not set", s.tokenFile)
 	}
 	if s.refreshToken != "" {
 		err := s.request(ctx, map[string]string{
@@ -168,6 +175,9 @@ func (s *tokenSource) request(ctx context.Context, body map[string]string) error
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.http.Do(req)
 	if err != nil {
+		if s.core.URL != "" {
+			return fmt.Errorf("%s grant: %w; %s", body["grant_type"], err, s.core.URLHint())
+		}
 		return fmt.Errorf("%s grant: %w", body["grant_type"], err)
 	}
 	defer resp.Body.Close()

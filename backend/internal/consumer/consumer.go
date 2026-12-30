@@ -58,7 +58,8 @@ func New(cfg config.Config, st store.Store) *Consumer {
 		http:  client,
 		tokens: &tokenSource{
 			tokenFile: cfg.ServiceTokenPath,
-			apiURL:    cfg.EverestAPIURL,
+			apiURL:    cfg.Core.URL,
+			core:      cfg.Core,
 			user:      cfg.ServiceUser,
 			password:  cfg.ServicePassword,
 			http:      &http.Client{Timeout: 30 * time.Second},
@@ -66,12 +67,6 @@ func New(cfg config.Config, st store.Store) *Consumer {
 		},
 		idleTimeout: defaultIdleTimeout,
 	}
-}
-
-// Token returns the daemon's OpenEverest token for runtime settings fallback
-// on older hosts that do not mint delegated user tokens.
-func (c *Consumer) Token(ctx context.Context) (string, error) {
-	return c.tokens.Token(ctx)
 }
 
 // Run records events until ctx is done, reconnecting with exponential backoff.
@@ -176,7 +171,7 @@ func (c *Consumer) filters() url.Values {
 }
 
 func (c *Consumer) endpoint(q url.Values) string {
-	return c.cfg.EverestAPIURL + "/v1/clusters/" + url.PathEscape(c.cfg.Cluster) + "/events?" + q.Encode()
+	return c.cfg.Core.URL + "/v1/clusters/" + url.PathEscape(c.cfg.Cluster) + "/events?" + q.Encode()
 }
 
 type eventList struct {
@@ -269,7 +264,7 @@ func (c *Consumer) get(ctx context.Context, endpoint, accept string) (*http.Resp
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w; %s", err, c.cfg.Core.URLHint())
 	}
 	if resp.StatusCode == http.StatusOK {
 		return resp, nil

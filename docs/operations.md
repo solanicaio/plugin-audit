@@ -58,17 +58,19 @@ changes can produce an incomplete backup.
 For an offline backup, scale the Deployment to zero, start a temporary Pod that
 mounts `audit-data` at `/data`, copy the complete stopped `/data` directory,
 and then delete the helper and restore the replica count. Copying the directory
-includes any remaining `audit.db-wal` and `audit.db-shm` sidecars:
+includes any remaining `audit.db-wal` and `audit.db-shm` sidecars. The
+commands use `openeverest-system`; use the namespace the plugin is installed in
+(`everest-system` on installs migrated from v1):
 
 ```bash
-kubectl -n everest-system scale deployment/audit --replicas=0
-kubectl -n everest-system run audit-backup --image=busybox:1.37 \
+kubectl -n openeverest-system scale deployment/audit --replicas=0
+kubectl -n openeverest-system run audit-backup --image=busybox:1.37 \
   --restart=Never --overrides='{"spec":{"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"audit-data"}}],"containers":[{"name":"audit-backup","image":"busybox:1.37","command":["sh","-c","sleep 3600"],"volumeMounts":[{"name":"data","mountPath":"/data"}]}]}}'
-kubectl -n everest-system wait --for=condition=Ready pod/audit-backup
+kubectl -n openeverest-system wait --for=condition=Ready pod/audit-backup
 mkdir -p ./audit-backup
-kubectl -n everest-system cp audit-backup:/data ./audit-backup
-kubectl -n everest-system delete pod/audit-backup
-kubectl -n everest-system scale deployment/audit --replicas=1
+kubectl -n openeverest-system cp audit-backup:/data ./audit-backup
+kubectl -n openeverest-system delete pod/audit-backup
+kubectl -n openeverest-system scale deployment/audit --replicas=1
 ```
 
 Restore uses the same helper Pod while the Deployment is scaled to zero. Remove

@@ -4,3 +4,7 @@ description: OpenEverest generic plugin that captures and stores lifecycle event
 type: application
 version: 0.0.1
 appVersion: "0.0.1"
+annotations:
+  # The OpenEverest release this plugin is built and tested against, which
+  # Plugin Hub checks before installing it.
+  openeverest.io/contract-version: 2.0.0-rc.1

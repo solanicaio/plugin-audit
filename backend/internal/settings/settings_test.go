@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/openeverest/plugin-audit/backend/internal/config"
+	"github.com/openeverest/plugin-audit/backend/internal/core"
 )
 
 type fakeCluster struct {
@@ -74,8 +75,6 @@ func newTestService(t *testing.T, cluster clusterClient) (*Service, *httptest.Se
 	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/v1/permissions":
-			_, _ = w.Write([]byte(`{"enabled":false}`))
 		case "/v1/self-access-reviews":
 			_, _ = w.Write([]byte(`{"items":[{"id":"configure","decision":"allowed"}]}`))
 		case "/v1/clusters/main/namespaces":
@@ -93,9 +92,9 @@ func newTestService(t *testing.T, cluster clusterClient) (*Service, *httptest.Se
 	}))
 	return &Service{
 		cfg: config.Config{
-			EverestAPIURL:     host.URL,
+			Core:              core.Location{URL: host.URL, URLFrom: core.URLEnv},
 			Cluster:           "main",
-			RuntimeNamespace:  "everest-system",
+			RuntimeNamespace:  "openeverest-system",
 			RuntimeDeployment: "audit",
 			RuntimeContainer:  "audit",
 			RuntimeSecret:     "audit-postgres",
@@ -365,21 +364,5 @@ func TestSaveStorageRequiresDelegatedUser(t *testing.T) {
 	}
 	if cluster.patch != nil {
 		t.Fatal("deployment changed without a delegated user")
-	}
-}
-
-func TestSaveStorageAllowsLegacyServiceTokenOnlyWithRBACDisabled(t *testing.T) {
-	cluster := &fakeCluster{}
-	service, host := newTestService(t, cluster)
-	t.Cleanup(host.Close)
-	service.serviceToken = func(context.Context) (string, error) {
-		return "service-token", nil
-	}
-
-	if err := service.Save(t.Context(), "", SaveRequest{Driver: "sqlite"}); err != nil {
-		t.Fatal(err)
-	}
-	if cluster.patch == nil {
-		t.Fatal("deployment was not patched")
 	}
 }

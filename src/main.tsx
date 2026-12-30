@@ -6,7 +6,7 @@
 //
 // React and the host-authenticated fetch are injected via the `register(api)`
 // call (see runtime.ts). The UI uses the plugin's own pinned MUI, themed by
-// @openeverest/plugin-theme from the host's `--everest-*` CSS variables, so
+// @openeverest/plugin-theme from the host's `--openeverest-*` CSS variables, so
 // host MUI upgrades don't affect it.
 import type { PluginRegisterFn, PluginApi } from '@openeverest/plugin-sdk';
 
