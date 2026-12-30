@@ -15,7 +15,7 @@ Built for compliance and operational forensics: who did what, when, to which res
 | Operability | Health/readiness, metrics, structured logs, single replica | — | dashboards / alert bundles | — |
 | Delivery | — | — | — | Webhook / Slack / S3 export |
 
-The MVP is **deployable end-to-end**: a Helm chart installs the Plugin CR, the backend daemon consumes SSE events from the host and stores them in SQLite or PostgreSQL, and the React extension renders the audit log at `/audit` in the OpenEverest UI.
+The MVP is **deployable end-to-end**: a Helm chart installs the Plugin CR, the backend daemon consumes SSE events from the host and stores them in SQLite or PostgreSQL, and the React extension renders the audit log at `/plugins/plugin-audit` in the OpenEverest UI.
 
 The audit log page shows the number of events over time, stacked by severity, above the event list. The time range is a preset (15 minutes to 30 days, or all) or a custom range; clicking a bar zooms into it. Events can be filtered by engine, kind, event reason, namespace, actor, severity, a database or object name, and free text. Each filter shows how many events have each value. The filters are kept in the page URL, so a view can be shared, and the matching events can be exported as CSV or JSON. The engine and the instance of backups and restores need an OpenEverest version whose events report them.
 
@@ -90,7 +90,7 @@ helm install audit charts/audit \
   --set image.tag=dev
 ```
 
-The Plugin CR is created automatically; the OpenEverest controller will register the route and sidebar item at `/audit`.
+The Plugin CR is created automatically; the OpenEverest controller will register the sidebar item and the page at `/plugins/plugin-audit`.
 
 ### Finding OpenEverest
 
