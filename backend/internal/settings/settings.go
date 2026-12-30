@@ -569,7 +569,7 @@ func (s *Service) hostJSON(
 	ctx context.Context, token, method, endpoint string, body []byte, out any,
 ) error {
 	req, err := http.NewRequestWithContext(ctx, method,
-		strings.TrimRight(s.cfg.EverestAPIURL, "/")+endpoint, bytes.NewReader(body))
+		s.cfg.Core.URL+endpoint, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -579,7 +579,7 @@ func (s *Service) hostJSON(
 	}
 	resp, err := s.http.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w; %s", err, s.cfg.Core.URLHint())
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

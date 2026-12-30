@@ -44,7 +44,7 @@ The audit log page shows the number of events over time, stacked by severity, ab
 Three plugin modes are enabled per spec 003 §10.4:
 - **`daemon`** — long-running event consumer, single replica
 - **`eventConsumer`** — subscribes to the configured event types
-- **`requestHandler`** — exposes `/api/*` to the frontend bundle, proxied with the caller's JWT in `X-Everest-User`
+- **`requestHandler`** — exposes `/api/*` to the frontend bundle, proxied with a delegated token for the caller in `OpenEverest-Delegated-Token`
 
 ---
 
@@ -52,16 +52,25 @@ Three plugin modes are enabled per spec 003 §10.4:
 
 ### Requirements
 
-Charts newer than 0.2.1 need an OpenEverest release newer than 2.0.0-alpha.2:
-they set `spec.access.workload`, which older Plugin CRDs don't have. For older
-releases, see [OpenEverest 2.0.0-alpha.2 and earlier](#openeverest-200-alpha2-and-earlier).
+Charts newer than 0.2.1 need OpenEverest 2.0.0-rc.1 or later: they create an
+`extensions.openeverest.io/v1` Plugin with `spec.access.workload`, and use the
+OpenEverest 2 names (`OpenEverest-Delegated-Token`, `OPENEVEREST_URL`,
+`--openeverest-*` design tokens). For older releases, see
+[OpenEverest 2.0.0-alpha.2 and earlier](#openeverest-200-alpha2-and-earlier).
 
 ### Install from a release
 
+Install into the namespace OpenEverest runs in: `openeverest-system` on fresh
+installs, `everest-system` on installs migrated from v1.
+
 ```bash
 helm install audit oci://ghcr.io/solanicaio/charts/audit \
-  --namespace everest-system
+  --namespace openeverest-system
 ```
+
+To install it in another namespace, add
+`--set openeverest.namespace=<namespace OpenEverest runs in>`; see
+[Finding OpenEverest](#finding-openeverest).
 
 ### Install from source
 
@@ -76,12 +85,32 @@ docker push ghcr.io/<you>/plugin-audit:dev
 
 # 3. Install the chart
 helm install audit charts/audit \
-  --namespace everest-system \
+  --namespace openeverest-system \
   --set image.repository=ghcr.io/<you>/plugin-audit \
   --set image.tag=dev
 ```
 
 The Plugin CR is created automatically; the OpenEverest controller will register the route and sidebar item at `/audit`.
+
+### Finding OpenEverest
+
+The plugin finds OpenEverest the way the
+[OpenEverest extension contract](https://github.com/openeverest/openeverest/blob/main/api/contract/ENVIRONMENT.md#extensions-finding-core)
+says every extension does:
+
+| Variable | Chart value | Holds | When unset |
+| --- | --- | --- | --- |
+| `OPENEVEREST_URL` | `openeverest.url` | Base URL of the OpenEverest API server, scheme included | `http://openeverest-server.<namespace>.svc:8080`, OpenEverest's default Service |
+| `OPENEVEREST_NAMESPACE` | `openeverest.namespace` | Namespace OpenEverest runs in | The plugin's own namespace (`POD_NAMESPACE`, from the downward API) |
+
+OpenEverest publishes nothing to discover: whoever installs the plugin says
+where OpenEverest is, and Plugin Hub sets both values. Installed in
+OpenEverest's namespace, the plugin needs neither. Installed anywhere else, set
+`openeverest.namespace`, and `openeverest.url` too when OpenEverest's Service
+has another name or port, or serves TLS. The backend exits at startup when it
+knows no namespace, and its connection errors name the URL it used and the
+value to set. It never reads the variables Kubernetes injects for other
+Services: the chart turns them off (`enableServiceLinks: false`).
 
 ### Authentication
 
@@ -93,8 +122,10 @@ repeats that exchange before the JWT expires or the projected token rotates.
 
 The projected token audience must match the OpenEverest server's
 `WORKLOAD_TOKEN_AUDIENCE`. It defaults to
-`openeverest-workload:<release-namespace>`; set
-`auth.workloadTokenAudience` when the server uses another value. Recording
+`openeverest-workload:<namespace>`, for OpenEverest in `openeverest.namespace`,
+else in the release's namespace; set `auth.workloadTokenAudience` only when the
+server uses another value. When the exchange is refused, the error names the
+audience to use. Recording
 login and logout events also requires the exact policy grant
 `p, plugin:main/plugin-audit, platform-events, read, *`.
 
@@ -115,11 +146,11 @@ policy that user needs is in
 By default events are stored in SQLite on a PVC. To keep them in an existing PostgreSQL database instead, put its connection URI in a Secret and point the chart at it:
 
 ```bash
-kubectl -n everest-system create secret generic audit-db \
+kubectl -n openeverest-system create secret generic audit-db \
   --from-literal=uri='postgres://audit:<password>@pg.example:5432/audit?sslmode=require'
 
 helm install audit oci://ghcr.io/solanicaio/charts/audit \
-  --namespace everest-system \
+  --namespace openeverest-system \
   --set storage.driver=postgres \
   --set storage.postgres.uriSecretName=audit-db
 ```
@@ -160,8 +191,9 @@ Key Helm values (see [`charts/audit/values.yaml`](charts/audit/values.yaml) for 
 | `retention.interval` | `24h` | Retention cleanup interval |
 | `retention.batchSize` | `1000` | Rows deleted per batch |
 | `retention.maxDeletesPerRun` | `100000` | Safety bound for one cleanup run |
-| `everestAPIURL` | `""` | Override Everest API URL; auto-discovered when empty |
-| `auth.workloadTokenAudience` | release namespace | OpenEverest workload-token audience; override when the server uses a custom audience |
+| `openeverest.url` | `""` | OpenEverest API server URL (`OPENEVEREST_URL`); empty: `http://openeverest-server.<namespace>.svc:8080` |
+| `openeverest.namespace` | `""` | Namespace OpenEverest runs in (`OPENEVEREST_NAMESPACE`); empty: the release's namespace |
+| `auth.workloadTokenAudience` | `openeverest-workload:<OpenEverest namespace>` | OpenEverest workload-token audience; override when the server uses a custom audience |
 | `auth.credentialsSecretName` | `""` | Secret with `username` and `password`, used only on hosts without workload token exchange |
 | `resources` | small | CPU/memory requests & limits |
 
@@ -175,14 +207,16 @@ Environment variables (also configurable directly on the Deployment):
 | `AUDIT_DB_URI` | — | PostgreSQL connection URI |
 | `AUDIT_EVENT_TYPES` | (chart-driven) | CSV of event types |
 | `AUDIT_NAMESPACES` | (chart-driven) | CSV of namespaces |
-| `EVEREST_API_URL` | auto | Override Everest API URL |
-| `EVEREST_TOKEN_PATH` | `/var/run/secrets/everest/token` | Projected pod-bound ServiceAccount token |
+| `OPENEVEREST_URL` | `http://openeverest-server.<namespace>.svc:8080` | OpenEverest API server URL |
+| `OPENEVEREST_NAMESPACE` | `POD_NAMESPACE` | Namespace OpenEverest runs in |
+| `POD_NAMESPACE` | (downward API) | The plugin's namespace, OpenEverest's when `OPENEVEREST_NAMESPACE` is unset |
+| `AUDIT_WORKLOAD_TOKEN_PATH` | `/var/run/secrets/openeverest/token` | Projected pod-bound ServiceAccount token |
 | `AUDIT_RETENTION_ENABLED` | `false` | Enable destructive age-based retention |
 | `AUDIT_RETENTION_MAX_AGE` | `2160h` | Retention cutoff age |
 | `AUDIT_RETENTION_INTERVAL` | `24h` | Retention run interval |
 | `AUDIT_RETENTION_BATCH_SIZE` | `1000` | Rows deleted per batch |
 | `AUDIT_RETENTION_MAX_DELETES_PER_RUN` | `100000` | Maximum rows deleted per run |
-| `EVEREST_SERVICE_USER`, `EVEREST_SERVICE_PASSWORD` | — | Fallback login on hosts without workload token exchange |
+| `OPENEVEREST_USERNAME`, `OPENEVEREST_PASSWORD` | — | Fallback login on hosts without workload token exchange |
 
 The chart creates a ServiceAccount that may read Secrets in the release
 namespace, persist the runtime storage ConfigMap and generated PostgreSQL
@@ -235,7 +269,7 @@ touch dist/main.js dist/icon.png   # placeholders for go:embed
 go run .
 ```
 
-Point the running server at a real Everest API with `EVEREST_API_URL` and provide a token file via `EVEREST_TOKEN_PATH`.
+Point the running server at a real OpenEverest API with `OPENEVEREST_URL` and `OPENEVEREST_NAMESPACE` (outside a pod there is no `POD_NAMESPACE`), e.g. through `kubectl -n openeverest-system port-forward svc/openeverest-server 8081:8080`, and provide a token file via `AUDIT_WORKLOAD_TOKEN_PATH`.
 
 ---
 

@@ -13,11 +13,26 @@ fullnameOverride: ""
 service:
   port: 8080
 
+# Where OpenEverest core is (the extension contract's openeverest.* values,
+# mapped to OPENEVEREST_URL and OPENEVEREST_NAMESPACE). Plugin Hub sets both
+# when it installs the plugin. Left empty, the backend assumes OpenEverest runs
+# in this release's namespace, with its default Service. Install the plugin
+# into the namespace OpenEverest runs in (openeverest-system on fresh installs,
+# everest-system on installs migrated from v1), or set openeverest.namespace.
+#
+# Other keys may be added under openeverest later; the chart accepts them.
+openeverest:
+  # Base URL of OpenEverest's API server, scheme included. Empty:
+  # http://openeverest-server.<namespace>.svc:8080.
+  url: ""
+  # Namespace OpenEverest runs in. Empty: this release's namespace.
+  namespace: ""
+
 # The chart projects a pod-bound ServiceAccount token for the Plugin workload
 # identity (spec 003 §10.4). Its audience must match WORKLOAD_TOKEN_AUDIENCE on
-# the OpenEverest server. The default is openeverest-workload:<release
-# namespace>; override it when OpenEverest is installed in another namespace or
-# the server has a custom audience.
+# the OpenEverest server. The default is openeverest-workload:<namespace>, for
+# OpenEverest in openeverest.namespace, else in this release's namespace;
+# override it only when the server has a custom audience.
 #
 # OpenEverest exchanges that token for a short-lived workload JWT. The Plugin
 # declares read-events on the objects whose events are recorded and read on
@@ -26,8 +41,8 @@ service:
 #
 #   p, plugin:main/plugin-audit, platform-events, read, *
 #
-# This needs an OpenEverest release newer than 2.0.0-alpha.2. On older releases
-# use chart 0.2.1 or earlier, see the README.
+# This needs OpenEverest 2.0.0-rc.1 or later. On older releases use chart
+# 0.2.1 or earlier, see the README.
 #
 # On a host without workload token exchange, the daemon can log in as a user
 # instead. Create a Secret with "username" and "password" keys and reference it
@@ -119,11 +134,6 @@ storage:
     size: 5Gi
     # storageClass: ""
     accessMode: ReadWriteOnce
-
-# Optional override for the Everest API URL. When left empty the backend
-# auto-discovers the everest Service via Kubernetes-injected env vars.
-# Falls back to http://everest.everest-system.svc.cluster.local:8080.
-everestAPIURL: ""
 
 # Destructive cleanup is disabled by default. When enabled, rows older than
 # maxAge are deleted in bounded batches and database maintenance runs after

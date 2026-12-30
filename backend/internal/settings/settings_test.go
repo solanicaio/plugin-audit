@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/openeverest/plugin-audit/backend/internal/config"
+	"github.com/openeverest/plugin-audit/backend/internal/core"
 )
 
 type fakeCluster struct {
@@ -93,9 +94,9 @@ func newTestService(t *testing.T, cluster clusterClient) (*Service, *httptest.Se
 	}))
 	return &Service{
 		cfg: config.Config{
-			EverestAPIURL:     host.URL,
+			Core:              core.Location{URL: host.URL, URLFrom: core.URLEnv},
 			Cluster:           "main",
-			RuntimeNamespace:  "everest-system",
+			RuntimeNamespace:  "openeverest-system",
 			RuntimeDeployment: "audit",
 			RuntimeContainer:  "audit",
 			RuntimeSecret:     "audit-postgres",

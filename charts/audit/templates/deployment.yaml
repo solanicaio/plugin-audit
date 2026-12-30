@@ -16,6 +16,8 @@
 {{- if not (has $driver (list "sqlite" "postgres")) }}
 {{- fail (printf "storage.driver must be sqlite or postgres, got %q" $driver) }}
 {{- end }}
+{{- /* dig: values reused from releases predating openeverest.* lack them. */}}
+{{- $coreNamespace := dig "openeverest" "namespace" "" .Values.AsMap }}
 {{- if and (eq $driver "postgres") (not $postgresSecret) }}
 {{- fail "storage.driver=postgres requires storage.postgres.uriSecretName: the name of a Secret with the connection URI under the key \"uri\"" }}
 {{- end }}
@@ -42,6 +44,9 @@ spec:
         {{- include "audit.selectorLabels" . | nindent 8 }}
     spec:
       serviceAccountName: {{ include "audit.fullname" . }}
+      # OpenEverest is found through OPENEVEREST_URL, never through the
+      # variables Kubernetes injects for every Service in the namespace.
+      enableServiceLinks: false
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -104,17 +109,29 @@ spec:
             - name: AUDIT_NAMESPACES
               value: {{ join "," . | quote }}
             {{- end }}
-            {{- if .Values.everestAPIURL }}
-            - name: EVEREST_API_URL
-              value: {{ .Values.everestAPIURL | quote }}
+            {{- with dig "openeverest" "url" "" .Values.AsMap }}
+            - name: OPENEVEREST_URL
+              value: {{ . | quote }}
             {{- end }}
+            {{- with $coreNamespace }}
+            - name: OPENEVEREST_NAMESPACE
+              value: {{ . | quote }}
+            {{- end }}
+            # OpenEverest's namespace when openeverest.namespace is empty, and
+            # where the default openeverest.url points.
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: AUDIT_WORKLOAD_TOKEN_PATH
+              value: /var/run/secrets/openeverest/token
             {{- with .Values.auth.credentialsSecretName }}
-            - name: EVEREST_SERVICE_USER
+            - name: OPENEVEREST_USERNAME
               valueFrom:
                 secretKeyRef:
                   name: {{ . }}
                   key: username
-            - name: EVEREST_SERVICE_PASSWORD
+            - name: OPENEVEREST_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: {{ . }}
@@ -124,7 +141,7 @@ spec:
             - name: data
               mountPath: {{ dir .Values.storage.sqlite.path | quote }}
             - name: workload-token
-              mountPath: /var/run/secrets/everest
+              mountPath: /var/run/secrets/openeverest
               readOnly: true
           startupProbe:
             httpGet:
@@ -152,7 +169,8 @@ spec:
             sources:
               - serviceAccountToken:
                   path: token
-                  audience: {{ .Values.auth.workloadTokenAudience | default (printf "openeverest-workload:%s" .Release.Namespace) | quote }}
+                  # OpenEverest's default audience for the namespace it runs in.
+                  audience: {{ .Values.auth.workloadTokenAudience | default (printf "openeverest-workload:%s" ($coreNamespace | default .Release.Namespace)) | quote }}
                   expirationSeconds: 3600
         - name: data
           {{- if .Values.storage.persistence.enabled }}

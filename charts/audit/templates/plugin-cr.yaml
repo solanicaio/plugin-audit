@@ -1,4 +1,4 @@
-apiVersion: extensions.openeverest.io/v1alpha1
+apiVersion: extensions.openeverest.io/v1
 kind: Plugin
 metadata:
   # Cluster-scoped singleton keyed by the hub catalog id; must not follow the
@@ -9,7 +9,7 @@ spec:
   description: {{ .Values.plugin.description | quote }}
   version: {{ .Chart.AppVersion | quote }}
   vendor: {{ .Values.plugin.vendor | quote }}
-  enabled: {{ .Values.plugin.enabled }}
+  state: {{ ternary "Enabled" "Disabled" .Values.plugin.enabled }}
   backend:
     serviceRef:
       namespace: {{ .Release.Namespace }}

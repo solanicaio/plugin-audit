@@ -1,5 +1,5 @@
 // Styling via MUI `sx` + theme tokens (palette paths, spacing units). The theme
-// comes from PluginThemeProvider, which reads the host's `--everest-*` CSS
+// comes from PluginThemeProvider, which reads the host's `--openeverest-*` CSS
 // variables, so the plugin follows the host palette and dark mode.
 import type { SxProps, Theme } from '@mui/material';
 

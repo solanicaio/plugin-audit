@@ -10,8 +10,11 @@
 //  3. Bundle host — serves /main.js and /icon.png for the frontend.
 //
 // The daemon exchanges a projected ServiceAccount token for an OpenEverest
-// workload token. Legacy hosts can still use EVEREST_SERVICE_USER and
-// EVEREST_SERVICE_PASSWORD.
+// workload token. Legacy hosts can still use OPENEVEREST_USERNAME and
+// OPENEVEREST_PASSWORD.
+//
+// It finds OpenEverest through OPENEVEREST_URL and OPENEVEREST_NAMESPACE, else
+// core's default Service in its own namespace (see internal/core).
 package main
 
 import (
@@ -156,8 +159,8 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("level=info component=server action=listen port=%s everest_api=%q db=%q",
-			cfg.Port, cfg.EverestAPIURL, dbInfo)
+		log.Printf("level=info component=server action=listen port=%s openeverest_url=%q openeverest_namespace=%q db=%q",
+			cfg.Port, cfg.Core.URL, cfg.Core.Namespace, dbInfo)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("level=fatal component=server error=%q", err)
 		}
