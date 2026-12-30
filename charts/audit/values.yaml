@@ -28,6 +28,12 @@ openeverest:
   # Namespace OpenEverest runs in. Empty: this release's namespace.
   namespace: ""
 
+compatibility:
+  acknowledge:
+    # OpenEverest release to run this plugin on although it was not built for
+    # it. Plugin Hub sets it when you confirm installing an incompatible release.
+    coreVersion: ""
+
 # The chart projects a pod-bound ServiceAccount token for the Plugin workload
 # identity (spec 003 §10.4). Its audience must match WORKLOAD_TOKEN_AUDIENCE on
 # the OpenEverest server. The default is openeverest-workload:<namespace>, for
@@ -55,7 +61,6 @@ openeverest:
 #   p, role:auditor, backup-imports, read-events, */*/*
 #   p, role:auditor, backup-storages, read-events, */*/*
 #   p, role:auditor, monitoring-destinations, read-events, */*/*
-#   p, role:auditor, installed-extensions, read-events, */*
 #   p, role:auditor, plugins, read-events, */*
 #   p, role:auditor, namespaces, read-events, */*
 #   p, role:auditor, platform-events, read, *

@@ -193,6 +193,7 @@ Key Helm values (see [`charts/audit/values.yaml`](charts/audit/values.yaml) for 
 | `retention.maxDeletesPerRun` | `100000` | Safety bound for one cleanup run |
 | `openeverest.url` | `""` | OpenEverest API server URL (`OPENEVEREST_URL`); empty: `http://openeverest-server.<namespace>.svc:8080` |
 | `openeverest.namespace` | `""` | Namespace OpenEverest runs in (`OPENEVEREST_NAMESPACE`); empty: the release's namespace |
+| `compatibility.acknowledge.coreVersion` | `""` | OpenEverest release to run the plugin on although it isn't [compatible](https://openeverest.io/docs/next/extend/compatibility/) |
 | `auth.workloadTokenAudience` | `openeverest-workload:<OpenEverest namespace>` | OpenEverest workload-token audience; override when the server uses a custom audience |
 | `auth.credentialsSecretName` | `""` | Secret with `username` and `password`, used only on hosts without workload token exchange |
 | `resources` | small | CPU/memory requests & limits |
@@ -253,6 +254,15 @@ All paths below are reached as `/api/...` from the host (the host strips that pr
 | GET | `/metrics` | Prometheus metrics for requests, ingestion, consumer state, and database pool health. |
 
 The filter is a JSON object with the optional fields `providers`, `kinds`, `reasons`, `namespaces`, `actors` (lists), `severities` (`Normal`, `Warning`), `name` (object or instance name contains), `search` (any text), and `since` / `until` (RFC 3339).
+
+---
+
+## Moving to a new OpenEverest release
+
+The chart is stamped with the OpenEverest release the plugin is built against:
+`openeverest.io/contract-version` in `charts/audit/Chart.yaml`, which the chart
+also writes on the `Plugin`. Test the plugin on the new release, then update the
+stamp. For a patch release, keep the stamp of its minor release.
 
 ---
 

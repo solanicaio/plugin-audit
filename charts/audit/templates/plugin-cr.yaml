@@ -4,6 +4,11 @@ metadata:
   # Cluster-scoped singleton keyed by the hub catalog id; must not follow the
   # release name, or telemetry can't match it against the catalog.
   name: plugin-audit
+  annotations:
+    openeverest.io/contract-version: {{ index .Chart.Annotations "openeverest.io/contract-version" | quote }}
+    {{- with dig "compatibility" "acknowledge" "coreVersion" "" .Values.AsMap }}
+    openeverest.io/compatibility-acknowledged: {{ . | quote }}
+    {{- end }}
 spec:
   displayName: {{ .Values.plugin.displayName | quote }}
   description: {{ .Values.plugin.description | quote }}
@@ -33,7 +38,7 @@ spec:
         namespace: {{ .Release.Namespace }}
         name: {{ include "audit.fullname" . }}
       permissions:
-        {{- range list "instances" "backups" "restores" "providers" "backup-imports" "backup-storages" "monitoring-destinations" "plugins" "installed-extensions" "namespaces" }}
+        {{- range list "instances" "backups" "restores" "providers" "backup-imports" "backup-storages" "monitoring-destinations" "plugins" "namespaces" }}
         - verb: read-events
           resource: {{ . }}
         {{- end }}
